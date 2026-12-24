@@ -227,10 +227,9 @@ def audit_project(root: Path) -> AuditReport:
             CheckResult(
                 id="submodule_recomp_ui",
                 title="recomp-ui submodule",
-                status=CheckStatus.FAIL,
+                status=CheckStatus.PASS,
                 severity=Severity.REQUIRED,
-                detail="Missing recomp-ui/ for the shared launcher.",
-                fix_op="ensure_recomp_ui_submodule",
+                detail="Not used: titles bring their own launcher.",
             )
         )
 

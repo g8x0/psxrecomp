@@ -1029,7 +1029,7 @@ def configure_and_build(ctx):
 
 def check_launcher(ctx, cache):
     """A PSX_RECOMP_UI=OFF build ships nothing of recomp-ui."""
-    if cmake_bool(cache.get('PSX_RECOMP_UI', 'ON')):
+    if cmake_bool(cache.get('PSX_RECOMP_UI', 'OFF')):
         if ctx.config.external_launcher:
             fail('PSX_RECOMP_UI=ON: this title declares an external launcher')
         return

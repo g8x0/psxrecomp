@@ -569,27 +569,8 @@ def op_ensure_recomp_ui_submodule(root: Path, options: MigrateOptions) -> ApplyR
         or (root / "recomp-ui" / ".git").exists()
     ):
         return ApplyResult("ensure_recomp_ui_submodule", True, "Already present", [])
-    url = "https://github.com/RetroPortingToolKit/recomp-ui.git"
-    ok, out = _run(
-        ["git", "submodule", "add", "-b", "master", url, "recomp-ui"],
-        root,
-        options.dry_run,
-    )
-    if not ok:
-        return ApplyResult("ensure_recomp_ui_submodule", False, out, [])
-    _run(
-        ["git", "submodule", "update", "--init", "--recursive", "recomp-ui"],
-        root,
-        options.dry_run,
-    )
-    return ApplyResult(
-        "ensure_recomp_ui_submodule",
-        True,
-        out or "Added recomp-ui submodule",
-        ["recomp-ui", ".gitmodules"],
-    )
-
-
+    return ApplyResult("ensure_recomp_ui_submodule", True,
+                       "Skipped: this fork uses external launchers", [])
 
 
 def op_emit_version(root: Path, options: MigrateOptions) -> ApplyResult:

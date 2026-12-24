@@ -537,13 +537,6 @@ def ensure_known_submodules(
             branch=psxrecomp_branch or DEFAULT_BRANCH,
             dry_run=dry_run,
         ),
-        ensure_submodule(
-            root,
-            "recomp-ui",
-            url=DEFAULT_RECOMP_UI_URL,
-            branch=recomp_ui_branch or DEFAULT_BRANCH,
-            dry_run=dry_run,
-        ),
     ]
 
 

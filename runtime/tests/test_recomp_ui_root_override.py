@@ -56,7 +56,8 @@ def check_configured_root(text: str) -> None:
             return re.search(r"ROOT=\[(.*)\]", result.stdout).group(1)
 
         found, chosen = (game / "recomp-ui").as_posix(), (game / "chosen").as_posix()
-        assert root("on") == found, "the default build must use the game's recomp-ui"
+        assert root("default") == "", "the default build must not use a recomp-ui"
+        assert root("on", "-DPSX_RECOMP_UI=ON") == found, "ON must use the game's recomp-ui"
         assert root("on", "-DPSX_RECOMP_UI=OFF") == "", "ON then OFF must drop the found root"
         assert root("on", "-DPSX_RECOMP_UI=ON") == found, "OFF then ON must find it again"
         assert root("off", "-DPSX_RECOMP_UI=OFF") == "", "OFF must not pick up the game's recomp-ui"

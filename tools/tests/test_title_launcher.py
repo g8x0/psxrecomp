@@ -42,8 +42,8 @@ class TitleLauncherTests(unittest.TestCase):
         added = [c[-1] for c in commands if c[:3] == ["git", "submodule", "add"]]
         return added, title_project.load_title(self.root)["title"]["launcher"]
 
-    def test_undeclared_title_keeps_recomp_ui(self):
-        self.assertEqual(self.declare()["title"]["launcher"], "recomp-ui")
+    def test_undeclared_title_has_an_external_launcher(self):
+        self.assertEqual(self.declare()["title"]["launcher"], "external")
 
     def test_external_reaches_the_cmake_data(self):
         output = self.root / "title.cmake"
@@ -54,9 +54,8 @@ class TitleLauncherTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "title.launcher"):
             self.declare('launcher = "other"')
 
-    def test_add_fetches_recomp_ui_by_default(self):
-        self.assertEqual(self.add("--launcher", "recomp-ui"), (["psxrecomp", "recomp-ui"], "recomp-ui"))
-        self.assertEqual(title_project.DEFAULT_LAUNCHER, "recomp-ui")
+    def test_add_never_fetches_recomp_ui_by_default(self):
+        self.assertEqual(self.add(), (["psxrecomp"], "external"))
 
     def test_add_external_never_fetches_recomp_ui(self):
         self.assertEqual(self.add("--launcher", "external"), (["psxrecomp"], "external"))

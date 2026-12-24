@@ -382,7 +382,7 @@ endif()
 # root recomp-ui submodule (CMAKE_SOURCE_DIR/recomp-ui). Not vendored in
 # psxrecomp — games that need the launcher own the pin.
 option(PSX_MEMORY_CARD_MANAGER "Offer the optional PS1 memory-card editor" OFF)
-option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" ON)
+option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" OFF)
 option(PSX_SHELLWIN_INTERP "Default the shell-window dirty-RAM interpreter to ON ( BIOS without shell seeds )" OFF)
 set(RECOMP_UI_ROOT "" CACHE PATH
     "Path to recomp-ui; empty = <game>/recomp-ui")

@@ -50,12 +50,9 @@ instruction dispatch. These are execution coverage counts, not elapsed time.
 Every build shown to a person must be optimized. Quick/Debug builds are for
 agent engineering checks only; a passing game never creates an exception.
 
-`title.launcher` selects the launcher. The default, `"recomp-ui"`, builds the
-shared one from the title's `recomp-ui` submodule. A title that ships its own
-declares `launcher = "external"`: the build then sets `PSX_RECOMP_UI=OFF` and
-needs no `recomp-ui` checkout. The external launcher starts the executable with
-`--disc`. `title.py add --launcher external` creates such a title without adding
-the submodule.
+`title.launcher` selects the launcher. This fork's default is `"external"`: the
+title ships its own launcher, which starts the executable with `--disc`, and
+recomp-ui is never fetched, built or packaged. See [FORK.md](FORK.md).
 
 Regional declarations use `--manifest title_region.toml` and may inherit a base
 declaration. Sections merge shallowly: explicitly clear inherited hook lists,

@@ -10,7 +10,7 @@ import tomllib
 # "external": the title ships its own launcher, so recomp-ui is neither
 # fetched, built nor packaged.
 LAUNCHERS = ("recomp-ui", "external")
-DEFAULT_LAUNCHER = "recomp-ui"
+DEFAULT_LAUNCHER = "external"
 
 
 def load_title(root: Path, manifest: str = "title.toml") -> dict:
