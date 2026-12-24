@@ -239,6 +239,7 @@ int main(void) {
     for (int accurate = 0; accurate < 2; ++accurate) {
         gl_renderer_set_accurate_blending(accurate);
         s_below = accurate;
+        g_osd_busy = accurate;              /* a message must not hold it back */
         for (int wide = 0; wide < 4; ++wide)
             for (int scale = 1; scale <= 4; scale += 3)
                 for (int threaded = 0; threaded < 2; ++threaded) {

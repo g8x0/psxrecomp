@@ -10977,8 +10977,10 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
      * sidecar here would duplicate one flat view and discard that pair. */
     if (s_stereo_mode == 2 && stereo_present(gpu_ws_display_width(), disp_h))
         return 1;
-    const int wide_eligible = (presentation_wide_display_rate() || presentation_wide_replace()) &&
-        g_wide_w <= VRAM_W && presentation_display_unobstructed();
+    /* Extra display-rate images cannot carry the host's messages and post
+     * effects; a picture in place of this present gets them like any other. */
+    const int wide_eligible = g_wide_w <= VRAM_W && (presentation_wide_replace() ||
+        (presentation_wide_display_rate() && presentation_display_unobstructed()));
     int wide_extras = 0;
     if (wide_eligible) {
         /* Pair latching has the same native boundary as the wide image. The
