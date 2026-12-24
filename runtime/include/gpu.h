@@ -23,6 +23,21 @@ uint32_t gpu_read_gpuread(void);   /* 0x1F801810 read */
 void     gpu_write_gp0(uint32_t val);  /* 0x1F801810 write */
 void     gpu_write_gp1(uint32_t val);  /* 0x1F801814 write */
 void     gpu_set_gp0_source(uint32_t addr); /* diagnostic source for next GP0 word */
+/* Optional observer of the GP0 stream's structure (presentation_list.c), on
+ * the emulation thread; the draws themselves are seen by gr_set_draw_tap.
+ * NULL (the default) costs one test per command. */
+typedef struct GpuCommandTap {
+    /* Before a command draws. address is where its first word came from in
+     * RAM, UINT32_MAX when the CPU wrote it to the port. */
+    void (*command)(uint32_t address, uint8_t opcode);
+    void (*list)(int begin);
+    /* GP1(05h) moved the displayed picture (drawing order: everything already
+     * sent was drawn before it). */
+    void (*flip)(int x, int y, int width, int height);
+    /* The next draw goes around the renderer facade. */
+    void (*unsupported)(void);
+} GpuCommandTap;
+void gpu_set_command_tap(const GpuCommandTap *tap);
 /* Linked-list provenance for the next GP0 words. `word_count == 0` identifies
  * an ordering-table link node; packet nodes retain the most recently visited
  * OT rank. This lets diagnostics distinguish front-layer UI packets from

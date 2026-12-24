@@ -8,7 +8,7 @@ namespace {
 bool menu_setting_local(const std::string& id) {
     return id == "video.fullscreen" || id == "video.vsync" || id == "video.window_width" ||
            id == "audio.volume" || id == "video.antialiasing_mode" || id == "video.dithering" ||
-           id == "video.integer_scaling";
+           id == "video.integer_scaling" || id == "video.smooth_motion";
 }
 bool menu_setting_resolution(const std::string& id) {
     return id == "video.internal_resolution" || id == "video.dynamic_resolution" || id == "video.supersample";
@@ -70,6 +70,10 @@ void menu_setting_apply(const std::string& id, const std::string& value) {
         g_video_integer_scaling = on;
         gl_renderer_set_integer_scaling(g_video_integer_scaling);
         vk_renderer_set_integer_scaling(g_video_integer_scaling);
+    } else if (id == "video.smooth_motion") {
+        g_video_smooth_motion = value == "60" ? PSX_SMOOTH_MOTION_60
+            : value == "display" ? PSX_SMOOTH_MOTION_DISPLAY : PSX_SMOOTH_MOTION_OFF;
+        psx_draw_list_set_mode(g_video_smooth_motion);
     } else if (id == "video.low_latency_input") {
         g_low_latency_input = on;
     } else if (id == "controller.anti_deadzone") {

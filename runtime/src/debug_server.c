@@ -12085,6 +12085,25 @@ static void handle_present_seq(int id, const char *json)
     free(hex);
 }
 
+/* draw_list: smooth motion from named draw lists (presentation_list.h).
+ * {"cmd":"draw_list"} what the last pair did and why frames stayed native;
+ * {"cmd":"draw_list","png":"path.png","percent":50} also saves the picture
+ * that far between the last two frames, at internal resolution. */
+extern int psx_draw_list_stats_json(char *out, size_t capacity);
+extern int psx_draw_list_write_png(const char *path, double t);
+static void handle_draw_list(int id, const char *json)
+{
+    char path[1024], stats[2048];
+    if (json_get_str(json, "png", path, sizeof path)) {
+        const int percent = json_get_int(json, "percent", 50);
+        if (!psx_draw_list_write_png(path, percent / 100.0)) {
+            send_err(id, "no pair of frames to draw from, or the file could not be written"); return;
+        }
+    }
+    if (!psx_draw_list_stats_json(stats, sizeof stats)) { send_err(id, "stats too long"); return; }
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, stats);
+}
+
 static void handle_presentation_peek(int id, const char *json)
 {
     int x = json_get_int(json, "x", 0);
@@ -18114,6 +18133,7 @@ static const CmdEntry s_commands[] = {
     { "synth_recurse",     handle_synth_recurse },
     { "gl_fbo_peek",       handle_gl_fbo_peek },
     { "presentation_peek", handle_presentation_peek },
+    { "draw_list",         handle_draw_list },
     { "present_seq",       handle_present_seq },
     { "gl_vram_diff",      handle_gl_vram_diff },
     { "irq_state",         handle_irq_state },

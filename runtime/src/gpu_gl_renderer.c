@@ -546,6 +546,9 @@ static int  rth_record_mode(void);
 static int presentation_gpu_source(int x,int y,int w,int h,int repeated,int crop[4],
     GLuint *fbo,GLuint *texture,int *scale);
 static int presentation_gpu_wide_source(int x,int y,int w,int h,int repeated);
+static int presentation_wide_replace(void);
+static GLuint s_pgpu_color, s_pgpu_fbo;   /* its private target */
+static int s_pgpu_scale;
 static void presentation_gpu_capture_record(const void *payload);
 static uint64_t presentation_display_tick(void *user, uint64_t now);
 static void presentation_display_cancel(void);
@@ -10974,7 +10977,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
      * sidecar here would duplicate one flat view and discard that pair. */
     if (s_stereo_mode == 2 && stereo_present(gpu_ws_display_width(), disp_h))
         return 1;
-    const int wide_eligible = presentation_wide_display_rate() &&
+    const int wide_eligible = (presentation_wide_display_rate() || presentation_wide_replace()) &&
         g_wide_w <= VRAM_W && presentation_display_unobstructed();
     int wide_extras = 0;
     if (wide_eligible) {
@@ -10988,7 +10991,11 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
         wide_extras = presentation_gpu_wide_source(disp_x, disp_y, g_wide_w,
                                                     disp_h, repeated);
     }
-    if (!s_native_surface_enabled && s_force_present_remaining <= 0 &&
+    const int between = wide_extras == 2;   /* the provider's picture instead */
+    static int last_between;
+    const int unchanged = !between && !last_between;
+    last_between = between;
+    if (!s_native_surface_enabled && s_force_present_remaining <= 0 && unchanged &&
         s_last_present_path == GL_PRES_WIDE &&
         s_last_dx == disp_x && s_last_dy == disp_y &&
         s_last_dw == g_wide_w && s_last_dh == disp_h &&
@@ -11019,11 +11026,20 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
     /* The surface is allocated at its own scale (s_wide_as), the level. */
     const float wext = (wide_as > s_out_scale && s_out_scale >= 1)
                            ? (float)wide_as / (float)s_out_scale : 1.0f;
-    present_target_quad(tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
-                        0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1, 1, s_out_scale);
-    postfx_note_source(fbo, tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
-                      0, disp_y, g_wide_w, disp_h);
-    if (!s_hiw && wide_surface_center_is_canonical(fbo) && g_wide_w > 2 * g_wide_off)
+    if (between)
+        present_target_quad(s_pgpu_color, VRAM_W, VRAM_H, 0, disp_y, g_wide_w, disp_h,
+                            linear, lx, ly, lw, lh, 1, 1, s_pgpu_scale);
+    else
+        present_target_quad(tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
+                            0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1, 1, s_out_scale);
+    if (between)
+        postfx_note_source(s_pgpu_fbo, s_pgpu_color, VRAM_W, VRAM_H, 0, disp_y, g_wide_w, disp_h);
+    else
+        postfx_note_source(fbo, tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
+                          0, disp_y, g_wide_w, disp_h);
+    if (rth_replaying())
+        seq_grab(between ? s_pgpu_fbo : fbo, 0, disp_y, g_wide_w, disp_h, s_out_scale, 0);
+    if (!between && !s_hiw && wide_surface_center_is_canonical(fbo) && g_wide_w > 2 * g_wide_off)
         postfx_note_center(s_hr_fbo, s_hr_tex, present_alloc_extent(VRAM_W, s_hr_scale),
                            present_alloc_extent(VRAM_H, s_hr_scale), disp_x, disp_y,
                            g_wide_w - 2 * g_wide_off, disp_h, g_wide_off, g_wide_w);

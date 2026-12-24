@@ -97,6 +97,9 @@ static int      gp0_words_needed;
 static uint32_t gp0_next_source_addr = 0xFFFFFFFFu;
 static uint32_t gp0_cmd_source_addr  = 0xFFFFFFFFu;
 static uint16_t gp0_ot_rank = 0xFFFFu;
+static const GpuCommandTap *gp0_tap;
+void gpu_set_command_tap(const GpuCommandTap *tap) { gp0_tap = tap; }
+static void gp0_tap_unsupported(void) { if (gp0_tap) gp0_tap->unsupported(); }
 
 /* ---- Widescreen proportion correction --------------------------------------
  * Active only when [video] aspect_ratio != 4:3 AND the game's [widescreen]
@@ -4560,6 +4563,7 @@ static void ws_clear_tagged_rect_reveal(int y, int h) {
  * stage art. A stale reveal tile is safer than deleting submitted content. */
 void gpu_ws_begin_linked_list(void) {
     gp0_ot_rank = 0xFFFFu;
+    if (gp0_tap) gp0_tap->list(1);
 }
 
 void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
@@ -4572,6 +4576,7 @@ void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
 
 void gpu_ws_end_linked_list(void) {
     gp0_ot_rank = 0xFFFFu;
+    if (gp0_tap) gp0_tap->list(0);
 }
 
 void gpu_ws_restore_linked_list_rank(uint32_t rank) {
@@ -6267,6 +6272,7 @@ static int native_wide_projective_draw(void) {
     }
     if (!needs_clip) return 0;
     if (render_projective) psx_mod_counter_add("vr.projective.draw",1);
+    gp0_tap_unsupported();
     const uint16_t clut=gp0_cmd_buf[2]>>16;
     const uint16_t tpage=gp0_cmd_buf[2+stride]>>16;
     set_tpage_from_poly(tpage);
@@ -6484,6 +6490,7 @@ static void gp0_exec_shaded_textured_tri(void) {
     uint16_t host_bank = mod_texture_packet_bank(gp0_cmd_source_addr, gp0_cmd_buf, 9u);
     if (host_bank && (gr_backend() != GR_BACKEND_OPENGL ||
                       !gl_renderer_select_texture_bank(host_bank))) return;
+    if (host_bank) gp0_tap_unsupported();
 
     gr_set_semi_transparency(semi_trans, (int)semi_transparency);
     prepare_precise_triangle(1, 4, 7,
@@ -7018,6 +7025,7 @@ static void gp0_exec_textured_16x16(void) {
         (uint16_t)(psx_host_read_word(host_packet + 16u) >> 16) : 0;
     if (bank && (gr_backend() != GR_BACKEND_OPENGL ||
         !gl_renderer_select_texture_bank_live_clut(bank))) return;
+    if (bank) gp0_tap_unsupported();
     setup_textured_draw(color24, semi_trans, raw_texture);
     if (host_tile && (psx_host_read_word(host_packet + 28u) & GPU_WS_BG2D_MIRROR_X))
         gr_draw_textured_rect_scaled(x0, y0, 16, 16, u0 + 15, v0, u0 - 1, v0 + 16,
@@ -8421,6 +8429,7 @@ static void gp0_execute_command(void) {
     else if (opcode >= 0x80 && opcode <= 0xDF) gp0_copy_count++;
     else if (opcode >= 0xE1 && opcode <= 0xE6) gp0_env_count++;
 
+    if (gp0_tap) gp0_tap->command(gp0_cmd_source_addr, opcode);
     if (opcode >= 0x20 && opcode <= 0x7F && ws_shared_ui_packet()) {
         for (ws_shared_ui_copy = 0; ws_shared_ui_copy < 2; ws_shared_ui_copy++)
             gp0_dispatch_command(opcode);
@@ -8483,6 +8492,7 @@ static void gp0_dispatch_command(uint8_t opcode) {
                     (uint32_t)s_frame_count, NULL) && ws_view_enabled() &&
                 gl_renderer_wide_fade(draw_offset_y, (int)(gp0_cmd_buf[5] >> 16),
                                       gp0_cmd_buf[0] & 255, gp0_cmd_buf[1] == 0)) {
+                gp0_tap_unsupported();
                 gr_wide_disable_target();
                 gp0_exec_textured_quad();
                 ws_nw_sync_target();
@@ -8824,6 +8834,7 @@ static void gpu_write_gp0_body(uint32_t val) {
         polyline_prev_c = polyline_color;
         polyline_has_prev = 0;
         gr_set_semi_transparency(polyline_semi_trans, (int)semi_transparency);
+        if (gp0_tap) gp0_tap->command(gp0_next_source_addr, opcode);
         gp0_state = shaded ? GP0_POLYLINE_SHADED : GP0_POLYLINE_MONO;
         gp0_draw_count++;
         /* Record polyline header (variable-length body not captured;
@@ -8944,8 +8955,15 @@ static void gp1_display_area_start(uint32_t val) {
     if ((val & 0x3FF) != display_area_x || new_y != display_area_y)
         latency_ring_first(LAT_DISPLAY_CHANGE, (val & 0x3FF) | (new_y << 10));
 #endif
+    const int moved = display_area_x != (val & 0x3FF) ||
+                      display_area_y != ((val >> 10) & PSX_GPU_VRAM_Y_MASK);
     display_area_x = val & 0x3FF;
     display_area_y = (val >> 10) & PSX_GPU_VRAM_Y_MASK;
+    if (gp0_tap && moved) {
+        GpuDisplayInfo di;
+        gpu_get_display_info(&di);
+        gp0_tap->flip((int)di.display_x, (int)di.display_y, (int)di.width, (int)di.height);
+    }
     ws_note_display_base(display_area_x);  /* learn the display buffer set (native-wide) */
     gpu_timeline_note(GTL_DISP_START, display_area_x, display_area_y);
 }

@@ -1548,6 +1548,36 @@ int psx_mod_set_local_mouse_persistent_capture(int enabled);
  * native right-stick takeover and Escape still release. Never auto-acquires. */
 int psx_mod_set_local_mouse_capture_across_transitions(int enabled);
 
+/* ---- Smooth motion for games that draw 30 or 20 pictures per second ------
+ * ([video] smooth_motion, off by default; docs/FRAME_GENERATION.md.) The
+ * runtime keeps the draw lists of two frames and draws the pictures between
+ * them. It needs to know which packets are the same thing in both frames, and
+ * only the title can say so: after an actor, map cell or effect has written
+ * its GPU packets, name the memory they are in. A primitive is paired with the
+ * one of the same owner at the same place in the range (and of the same GP0
+ * kind). One without a partner, or one never named, is drawn as in the newer
+ * frame. OpenGL only; nothing the guest can read changes. */
+#define PSX_MOD_DRAW_CUT  1u  /* do not blend this owner in this frame (it teleported) */
+#define PSX_MOD_DRAW_HOLD 2u  /* fixed to the screen: menus, text, cursors */
+/* [first, end) are guest addresses in main RAM, any segment. Call it each
+ * frame, before the list is sent, also for packets that did not change: a name
+ * lasts for this frame's list only. A later call for the same memory wins. */
+void psx_mod_draw_owner_range(uint32_t first, uint32_t end, uint64_t owner, uint32_t flags);
+/* Optional. max_move: a primitive with a corner that moved more native pixels
+ * than this in one frame is not blended (0 = 48). lists_per_frame: how many
+ * DrawOTag calls make one picture (0 = as many as the last picture took). */
+#define PSX_MOD_DRAW_INTERPOLATION_LATE 1u
+/* Default: the next picture's list is sent soon after the flip to this one, as
+ * in the usual VSync, PutDispEnv, DrawOTag loop, and nothing is shown later
+ * than without smooth motion. LATE is for a game that sends it just before the
+ * flip: every new picture is then reached a VBlank or so later. */
+void psx_mod_draw_interpolation_config(uint32_t max_move, uint32_t lists_per_frame, uint32_t flags);
+/* The next picture does not continue this one: map change, battle start, a
+ * camera cut. Savestate loads and rewind need no call. */
+void psx_mod_draw_interpolation_cut(void);
+/* Nonzero while the player has it on, so a title can skip naming otherwise. */
+int psx_mod_draw_interpolation_active(void);
+
 /*
  * Register a C plugin before main() on the compilers supported by the runtime.
  * The registry itself uses function-local initialization, so constructor order

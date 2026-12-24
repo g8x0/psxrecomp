@@ -26,6 +26,7 @@ static GLuint s_pgpu_tex_vbo, s_pgpu_geo_vbo, s_pgpu_color, s_pgpu_fbo, s_pgpu_s
 static int s_pgpu_output,s_pgpu_ready,s_pgpu_init_failed;
 static int s_pgpu_scale;
 static GLint s_pgpu_maskset,s_pgpu_semimode,s_pgpu_semipass;
+static GLint s_pgpu_place[2][3];   /* geometry, textured: u_xoff, u_xscale, u_xcenter */
 static PsxPresentationProvider s_pgpu_provider;
 static void *s_pgpu_provider_user;
 static uint64_t s_pgpu_output_version=1;
@@ -137,6 +138,17 @@ void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *us
 #if defined(PSX_HAVE_VULKAN)
     vk_geometry_set_provider(provider,user);
 #endif
+}
+int psx_presentation_gpu_has_provider(void) {
+    GL_RT_SYNC("presentation_has_provider");return s_pgpu_provider!=NULL;
+}
+int psx_presentation_gpu_output_scale(void) { return s_out_scale<1?1:s_out_scale; }
+static _Atomic int s_pgpu_wide_replace;
+void psx_presentation_gpu_set_wide_replace(int enabled) {
+    atomic_store(&s_pgpu_wide_replace,enabled!=0);
+}
+static int presentation_wide_replace(void) {
+    return s_pgpu_provider && atomic_load(&s_pgpu_wide_replace);
 }
 uint64_t psx_presentation_gpu_output_version(void) {
     PGPU_VULKAN_RETURN(vk_geometry_output_version());
@@ -354,6 +366,10 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
             return 0;
         }
         s_display_sample.version = s_display_prepare(s_pgpu_provider_user, slot.alpha);
+        if (s_display_sample.version == PSX_PRESENTATION_NOT_READY) {
+            s_display_sample.version = 0;
+            return rt_now_ns() + 500000;
+        }
         if (s_display_sample.version) glFlush();
         const uint64_t elapsed = rt_now_ns() - now;
         /* Track the typical cost. Jumping to every spike made one slow build
@@ -442,8 +458,10 @@ static int presentation_gpu_wide_source(int x,int y,int w,int h,int repeated) {
     int crop[4] = {0};
     /* A full-rate provider may return zero to retain the native image while
      * latching an immutable pair for its later display-rate samples. */
-    (void)s_pgpu_provider(s_pgpu_provider_user,x,y,w,h,repeated,crop);
-    return 1;
+    const int drawn = s_pgpu_provider(s_pgpu_provider_user,x,y,w,h,repeated,crop);
+    return drawn && presentation_wide_replace() && s_pgpu_output &&
+        s_pgpu_scale == s_out_scale && crop[0] == 0 && crop[1] == y && crop[2] == w &&
+        crop[3] == h ? 2 : 1;
 }
 
 static int presentation_gpu_source(int x,int y,int w,int h,int repeated,int crop[4],
@@ -483,6 +501,12 @@ static int pgpu_init(void) {
         s_pgpu_maskset=p_glGetUniformLocation(s_pgpu_tex_prog,"u_maskset");
         s_pgpu_semimode=p_glGetUniformLocation(s_pgpu_tex_prog,"u_semimode");
         s_pgpu_semipass=p_glGetUniformLocation(s_pgpu_tex_prog,"u_semipass");
+        for(unsigned i=0;i<2;++i) {
+            const GLuint p=i?s_pgpu_tex_prog:s_pgpu_geo_prog;
+            s_pgpu_place[i][0]=p_glGetUniformLocation(p,"u_xoff");
+            s_pgpu_place[i][1]=p_glGetUniformLocation(p,"u_xscale");
+            s_pgpu_place[i][2]=p_glGetUniformLocation(p,"u_xcenter");
+        }
         s_pgpu_ready=1;s_pgpu_init_failed=0;
     }
     const int scale=s_out_scale;
@@ -643,7 +667,9 @@ static int pgpu_validate(const PsxPresentationTriangle *tri,uint32_t count,
     for(uint32_t i=0;i<count;++i) {
         if(tri[i].resource>=materials)return 0;
         const PsxPresentationMaterial *m=&mat[tri[i].resource];
-        if(m->semi< -1 || m->semi>3 || m->filter>3 || (m->flags&~31u) ||
+        if(m->semi< -1 || m->semi>3 || m->filter>3 || (m->flags&~63u) ||
+            ((m->flags&PSX_PRESENTATION_PLACED) && (!isfinite(m->scale_x) || m->scale_x<=0 ||
+                m->scale_x>1000 || !isfinite(m->center_x))) ||
             (m->texture_window&~0xFFFFFu) || m->clip[0]<0 || m->clip[1]<0 ||
             m->clip[2]>=VRAM_W || m->clip[3]>=VRAM_H ||
             ((m->flags&PSX_PRESENTATION_TEXTURED) && (!pgpu_version(m->texture_version) ||
@@ -681,6 +707,17 @@ static void pgpu_texture_vertices(float *vertices,const PsxPresentationTriangle 
         out[20]=(float)m->texture_window;out[26]=m->filter;
     }
 }
+static int pgpu_same_place(const PsxPresentationMaterial *a,const PsxPresentationMaterial *b) {
+    if((a->flags^b->flags)&PSX_PRESENTATION_PLACED)return 0;
+    return !(a->flags&PSX_PRESENTATION_PLACED) || (a->place_x==b->place_x &&
+        a->scale_x==b->scale_x && a->center_x==b->center_x);
+}
+/* The program is in use; at[] is what its uniforms hold. */
+static void pgpu_place(const GLint u[3],float at[3],const PsxPresentationMaterial *m) {
+    const int placed=(m->flags&PSX_PRESENTATION_PLACED)!=0;
+    const float want[3]={placed?(float)m->place_x:0,placed?m->scale_x:1,placed?m->center_x:0};
+    for(unsigned i=0;i<3;++i)if(at[i]!=want[i]) { p_glUniform1f(u[i],want[i]);at[i]=want[i]; }
+}
 static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     const PsxPresentationMaterial *mat,uint32_t materials,int strict) {
     GL_RT_SYNC("presentation_render");
@@ -697,6 +734,7 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
     pgpu_program_state(s_pgpu_geo_prog);pgpu_program_state(s_pgpu_tex_prog);
     pgpu_uniform_i(s_pgpu_tex_prog,"u_vram",0);pgpu_uniform_i(s_pgpu_tex_prog,"u_palette",1);
     pgpu_uniform_i(s_pgpu_tex_prog,"u_hd_texture",2);pgpu_uniform_i(s_pgpu_tex_prog,"u_aniso",1);
+    float place[2][3]={{0,1,0},{0,1,0}};   /* pgpu_program_state */
     int needs_stencil=strict;
     for(uint32_t i=0;i<count && !needs_stencil;++i)
         needs_stencil=(mat[tri[i].resource].flags&PSX_PRESENTATION_MASK_CHECK)!=0;
@@ -717,11 +755,12 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
                     const PsxPresentationMaterial *next=&mat[tri[i+batch].resource];
                     if(!(next->flags&PSX_PRESENTATION_TEXTURED) || next->semi>=0 ||
                         next->texture_version!=m->texture_version ||
-                        ((next->flags^m->flags)&PSX_PRESENTATION_MASK_SET) || memcmp(next->clip,m->clip,sizeof m->clip))break;
+                        ((next->flags^m->flags)&PSX_PRESENTATION_MASK_SET) || memcmp(next->clip,m->clip,sizeof m->clip) ||
+                        !pgpu_same_place(next,m))break;
                     pgpu_texture_vertices(vertices+batch*3*TEXV,&tri[i+batch],next);++batch;
                 }
             }
-            p_glUseProgram(s_pgpu_tex_prog);
+            p_glUseProgram(s_pgpu_tex_prog);pgpu_place(s_pgpu_place[1],place[1],m);
             p_glUniform1i(s_pgpu_maskset,mask);p_glUniform1i(s_pgpu_semimode,m->semi<0?0:m->semi);
             const PgpuVersion *version=pgpu_version(m->texture_version);
             p_glActiveTexture(PSXGL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,version->tex);
@@ -748,11 +787,14 @@ static int pgpu_render(const PsxPresentationTriangle *tri,uint32_t count,
                 for(unsigned k=0;k<3;++k)out[2+k]=v->color[k];
                 out[5]=(float)mask+((m->flags&PSX_PRESENTATION_DITHER)?262144.0f:0);
             }
-            p_glUseProgram(s_pgpu_geo_prog);
+            p_glUseProgram(s_pgpu_geo_prog);pgpu_place(s_pgpu_place[0],place[0],m);
             p_glBindVertexArray(s_pgpu_geo_vao);p_glBindBuffer(PSXGL_ARRAY_BUFFER,s_pgpu_geo_vbo);
             p_glBufferData(PSXGL_ARRAY_BUFFER,sizeof vertices,vertices,PSXGL_STREAM_DRAW);
             if(m->semi<0)glDisable(GL_BLEND);else apply_psx_blend(m->semi);
-            mask_stencil_ex(mask,check);glDrawArrays(GL_TRIANGLES,0,3);
+            mask_stencil_ex(mask,check);
+            if((tri[i].flags&PSX_PRESENTATION_LINE) && s_pgpu_scale==1) {
+                glLineWidth(1);glDrawArrays(GL_LINES,0,2);
+            } else glDrawArrays(GL_TRIANGLES,0,3);
         }
     }
     if(s_pgpu_output_fence && p_glDeleteSync)p_glDeleteSync(s_pgpu_output_fence);
