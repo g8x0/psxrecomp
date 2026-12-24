@@ -1585,6 +1585,14 @@ void psx_mod_draw_interpolation_cut(void);
 /* Nonzero while the player has it on, so a title can skip naming otherwise. */
 int psx_mod_draw_interpolation_active(void);
 
+/* The folder that holds this run's player files (settings.toml, saves, mods):
+ * the program's own folder, or the one --data-dir / RECOMP_DATA_DIR /
+ * RECOMPLAUNCHER_DATA names (docs/DATA_FOLDER.md). Keep a title's own settings
+ * and player media here; read shipped files from the program folder. Absolute
+ * UTF-8 that ends with a separator, fixed for the whole run. Empty only in code
+ * that runs before main(), such as a PSX_MOD_CONSTRUCTOR body. */
+const char* psx_mod_data_dir(void);
+
 /*
  * Register a C plugin before main() on the compilers supported by the runtime.
  * The registry itself uses function-local initialization, so constructor order

@@ -119,6 +119,7 @@ static char s_dir_buf[1024];
 
 void ds_set_enabled(int on) { s_enabled = on; }
 
+/* cache_dir: the cache root the runtime may write to. */
 void ds_init(const char* cache_dir, const char* game_id) {
     if (!cache_dir || !game_id) return;
     snprintf(s_dir_buf, sizeof(s_dir_buf), "%s/%s/datashards", cache_dir, game_id);

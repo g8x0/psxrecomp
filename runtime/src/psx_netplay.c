@@ -12,6 +12,7 @@
 #include "host_time.h"
 #include "memcard.h"
 #include "savestate.h"
+#include "host_report_path.h"
 #include "sio.h"
 
 #include <stdio.h>
@@ -5291,24 +5292,26 @@ void psx_netplay_diag_tick(void)
     g_diag_last_write_ms = now ? now : 1u;
 
     if (!g_diag_mkdir_done) {
+        char folder[1100];
         g_diag_mkdir_done = 1;
 #ifdef _WIN32
-        _mkdir("saves");
-        _mkdir("saves\\netplay");
+        _mkdir(psx_host_report_path("saves", folder, sizeof(folder)));
+        _mkdir(psx_host_report_path("saves/netplay", folder, sizeof(folder)));
 #else
-        mkdir("saves", 0755);
-        mkdir("saves/netplay", 0755);
+        mkdir(psx_host_report_path("saves", folder, sizeof(folder)), 0755);
+        mkdir(psx_host_report_path("saves/netplay", folder, sizeof(folder)), 0755);
 #endif
     }
 
     if (!g_diag_file || g_diag_file_session != g_np.diag_session) {
-        char pathbuf[64];
+        char pathbuf[1100];
+        const char *diag_path;
         if (g_diag_file) {
             fclose(g_diag_file);
             g_diag_file = NULL;
         }
-        snprintf(pathbuf, sizeof(pathbuf), "saves/netplay/net_diag.jsonl");
-        g_diag_file = fopen(pathbuf, "wb");
+        diag_path = psx_host_report_path("saves/netplay/net_diag.jsonl", pathbuf, sizeof(pathbuf));
+        g_diag_file = fopen(diag_path, "wb");
         if (!g_diag_file)
             return;
         setvbuf(g_diag_file, NULL, _IOLBF, 0);
@@ -5316,7 +5319,7 @@ void psx_netplay_diag_tick(void)
         g_diag_summary_written = 0;
         fprintf(stderr, "psx_netplay: diag writing %s "
                         "(PSX_NET_DIAG_HZ interval %ums)\n",
-                pathbuf, np_diag_interval_ms());
+                diag_path, np_diag_interval_ms());
     }
 
     if (!g_diag_summary_written) {

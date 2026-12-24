@@ -56,7 +56,7 @@ for name in ("us.memcard_dir", "us.memcard1_path", "us.memcard2_path",
     assert f"anchor_card_path(argv[0], {name})" in MAIN, (
         f"{name} is read without anchor_card_path()"
     )
-    assert f"anchor_on_exe_dir(argv[0], {name})" not in MAIN, (
+    assert f"anchor_on_player_dir(argv[0], {name})" not in MAIN, (
         f"{name} is still read through the plain anchor at one site"
     )
 

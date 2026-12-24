@@ -43,6 +43,7 @@ static void overlay_cpu_charge(uint32_t cycles) {
 #include <stdio.h>
 #include <stdarg.h>
 #include <ctype.h>
+#include <sys/stat.h>
 
 extern void overlay_watch_set_range(uint32_t phys, uint32_t len);
 
@@ -1412,6 +1413,11 @@ static int idx_head_seg(uint32_t phys, uint32_t seg) {
 /* ---- Global state ------------------------------------------------------ */
 
 static char s_cache_dir[512];
+static char s_write_dir[768];  /* overlay_loader_set_write_dir; "" = s_cache_dir */
+
+void overlay_loader_set_write_dir(const char *dir) {
+    snprintf(s_write_dir, sizeof(s_write_dir), "%s", dir ? dir : "");
+}
 static char s_game_id[64];
 static uint32_t s_config_hash;
 static int  s_active = 0;
@@ -2184,10 +2190,28 @@ static int posix_abi_sweep_file(const PsxOverlayCacheFile *file, void *opaque) {
  * stat per dir. Autocompile only ever writes current-ABI DLLs, so the marker
  * stays truthful; the per-load ABI gate in load_overlay_dll remains as
  * defense in depth. */
+/* 0: there is no such folder, so nothing to sweep or remember. */
+static int abi_sweep_marker_path(const char *dir, char *out, size_t cap) {
+    if (!s_write_dir[0]) {
+        snprintf(out, cap, "%s/.abi_%08x.ok", dir, (unsigned)PSX_OVERLAY_ABI_TAG);
+        return 1;
+    }
+    /* The marker is not in the folder it speaks for, so it does not go when an
+     * update replaces that folder. Its name carries the folder's path and its
+     * own modification time, which changes with the files in it. */
+    struct stat info;
+    if (stat(dir, &info) != 0) return 0;
+    snprintf(out, cap, "%s/overlays_%08x_%08x_%llx.ok", s_write_dir,
+             (unsigned)PSX_OVERLAY_ABI_TAG,
+             (unsigned)crc32_compute((const uint8_t *)dir, strlen(dir)),
+             (unsigned long long)info.st_mtime);
+    return 1;
+}
+
 static void abi_preflight_sweep(const char *dir) {
 #ifdef _WIN32
     char marker[900];
-    snprintf(marker, sizeof marker, "%s/.abi_%08x.ok", dir, (unsigned)PSX_OVERLAY_ABI_TAG);
+    if (!abi_sweep_marker_path(dir, marker, sizeof marker)) return;
     if (GetFileAttributesA(marker) != INVALID_FILE_ATTRIBUTES) return;  /* swept */
 
     /* Enumerate the DIRECTORY, not the index: the index is capacity-bounded
@@ -2237,8 +2261,7 @@ static void abi_preflight_sweep(const char *dir) {
     }
 #else
     char marker[900];
-    snprintf(marker, sizeof marker, "%s/.abi_%08x.ok", dir,
-             (unsigned)PSX_OVERLAY_ABI_TAG);
+    if (!abi_sweep_marker_path(dir, marker, sizeof marker)) return;
     if (access(marker, F_OK) == 0) return;
 
     PosixAbiSweep sweep = {0};
@@ -3258,7 +3281,7 @@ void overlay_loader_init(const char *cache_dir, const char *game_id,
     s_config_hash = config_hash;
     s_cache_root_canon_ok = 0;   /* re-resolve for the (re)assigned root */
     /* data shards persist under the same unified cache root (data_shards.c) */
-    { extern void ds_init(const char*, const char*); ds_init(cache_dir, game_id); }
+    { extern void ds_init(const char*, const char*); ds_init(s_write_dir[0] ? s_write_dir : cache_dir, game_id); }
     init_callbacks();
     scan_cache_dir();
     load_bios_resident_shards();

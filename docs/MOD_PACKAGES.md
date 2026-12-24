@@ -72,6 +72,10 @@ Two catalog roots sit beside the executable, split by who owns the files:
   state.toml   user selection state (enabled features, option values).
 ```
 
+When the run has a [data folder](DATA_FOLDER.md), `installed/`, `state.toml` and
+`texture-packs/` are in its `mods/`. The program folder's `mods/` is then only
+read: both of its roots are listed as shipped packages.
+
 Both roots use the same `<package-id>/<version>/manifest.toml` layout and are
 scanned into one catalog, bundled first. An installed package with the same id
 as a bundled one deliberately shadows it and records that it did so, so an

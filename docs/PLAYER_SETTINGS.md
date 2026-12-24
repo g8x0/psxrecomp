@@ -3,7 +3,8 @@
 The launcher exposes General, Display and PGXP preferences through the existing mod
 provider interface. The reserved `psx.runtime.settings` entries are preferences,
 not installed mods. Values are validated by `recompiler/src/player_settings.h`,
-saved in executable-side `settings.toml`, and applied on startup and after Play.
+saved in `settings.toml` beside the executable (or in the run's
+[data folder](DATA_FOLDER.md)), and applied on startup and after Play.
 The provider merges a fresh file before each write and rejects malformed files;
 a stale launcher snapshot must not overwrite newer preference edits.
 

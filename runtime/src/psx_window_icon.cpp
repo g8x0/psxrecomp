@@ -1,6 +1,7 @@
 /* psx_window_icon.cpp — stage-time PNG → SDL_SetWindowIcon (Win/Linux/macOS). */
 
 #include "psx_window_icon.h"
+#include "host_data_dir.h"
 #include "psx_sdl.h"
 
 #include <cstdio>
@@ -34,7 +35,9 @@ static fs::path exe_dir_from_argv0(const char *argv0)
         exe_dir = fs::path(std::wstring(buf, buf + n)).parent_path();
 #endif
     if (exe_dir.empty()) {
-        const char *appimg = std::getenv("APPIMAGE");
+        /* With a data folder the shipped files are the ones in the mount
+         * (main.cpp exe_dir_from_argv). */
+        const char *appimg = psx_host_data_dir().empty() ? std::getenv("APPIMAGE") : nullptr;
         if (appimg && appimg[0]) {
             exe_dir = fs::absolute(appimg, ec).parent_path();
             if (ec) exe_dir.clear();

@@ -492,6 +492,14 @@ public:
 
     void set_root(std::filesystem::path mods_root);
     const std::filesystem::path& root() const { return root_; }
+    /* The program folder's mods directory, when the player's own (root) is
+     * somewhere else (host_data_dir.h). Only ever read: its packages join the
+     * catalog as shipped ones. Empty, or equal to root: one folder, as usual.
+     * Set after set_root(), which clears it, and before scan(). */
+    void set_shipped_root(std::filesystem::path mods_root);
+    const std::filesystem::path& shipped_root() const {
+        return shipped_root_.empty() ? root_ : shipped_root_;
+    }
     /* Developer-channel features are stripped at scan and install time unless
      * this is set. Defaults to kDeveloperChannelDefault; tests set it
      * explicitly so they exercise both a local and a release build. */
@@ -505,7 +513,7 @@ public:
     void set_disabled_packages(std::vector<std::string> ids) { disabled_packages_ = std::move(ids); }
 
     /* Build-owned catalog: wiped and re-staged by every build. */
-    std::filesystem::path bundled_root() const { return root_ / "bundled"; }
+    std::filesystem::path bundled_root() const { return shipped_root() / "bundled"; }
     /* Launcher-owned catalog: a build never touches this tree. */
     std::filesystem::path installed_root() const { return root_ / "installed"; }
 
@@ -647,6 +655,7 @@ private:
     std::map<std::tuple<std::string, std::string, std::string>, std::filesystem::path>
         generated_resource_defaults_;
     std::filesystem::path root_;
+    std::filesystem::path shipped_root_;
     bool developer_channel_ = kDeveloperChannelDefault;
     std::vector<std::string> scan_errors_;
     std::map<std::string, std::map<std::string, ModPackage>> packages_;
