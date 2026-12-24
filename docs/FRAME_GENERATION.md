@@ -112,7 +112,8 @@ psx_mod_draw_owner_range(first, end, owner, 0);
 `owner` is any number that stays the same for the same thing in both frames. A
 primitive is paired with the one of the same owner, at the same offset in the
 range, of the same GP0 kind; the k-th such use of one packet pairs with the k-th.
-Call it every frame before the list is sent, for unchanged packets too. Flags:
+Call it every frame before the list is sent, for unchanged packets too. The range
+may be in main RAM or in memory from `psx_mod_alloc_gpu_dma_memory()`. Flags:
 `PSX_MOD_DRAW_CUT` (do not blend this owner this frame) and `PSX_MOD_DRAW_HOLD`
 (fixed to the screen: menus, text). `psx_mod_draw_interpolation_config()` sets the
 longest move that is blended (48 native pixels by default), how many lists make a
@@ -120,6 +121,12 @@ picture, and late submission; `psx_mod_draw_interpolation_cut()` starts over at 
 map change or camera cut. Savestate loads, rewind, fast-forward, movies and
 netplay need no call. `psx_mod_draw_interpolation_active()` tells a title whether
 the naming is worth doing.
+
+When the title knows the movement itself, `psx_mod_draw_owner_moved(first, end, dx,
+dy)` gives it (new minus old place, 16.16 native pixels) and no partner is looked
+for. The range moves as one rigid piece. That is for a figure made of several
+quads whose animation changes: quad k may then be another part of the body, so
+pairing it with the older quad k would be wrong.
 
 What is drawn:
 
@@ -146,8 +153,8 @@ VRAM changes than that, host texture banks, projected mod geometry, replacement
 textures, the PGXP depth buffer and the software and Vulkan renderers. A title
 that installs its own presentation provider keeps it.
 
-The debug command `draw_list` reports the last pair (blended, no partner, jumped,
-held, unnamed) and those counts, and with `"png":"path","percent":50` saves the
+The debug command `draw_list` reports the last pair (blended, moved, no partner,
+jumped, held, unnamed) and those counts, and with `"png":"path","percent":50` saves the
 picture that far between the last two frames, with the window hidden too. 100
 draws the newer list unmoved, which must look like the native picture.
 `presentation_list_test` covers the pairing rules, `gl_draw_list_motion_test` the

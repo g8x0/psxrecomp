@@ -1559,10 +1559,17 @@ int psx_mod_set_local_mouse_capture_across_transitions(int enabled);
  * frame. OpenGL only; nothing the guest can read changes. */
 #define PSX_MOD_DRAW_CUT  1u  /* do not blend this owner in this frame (it teleported) */
 #define PSX_MOD_DRAW_HOLD 2u  /* fixed to the screen: menus, text, cursors */
-/* [first, end) are guest addresses in main RAM, any segment. Call it each
+/* [first, end) are guest addresses in main RAM or in memory from
+ * psx_mod_alloc_gpu_dma_memory(), any segment. Call it each
  * frame, before the list is sent, also for packets that did not change: a name
  * lasts for this frame's list only. A later call for the same memory wins. */
 void psx_mod_draw_owner_range(uint32_t first, uint32_t end, uint64_t owner, uint32_t flags);
+/* For packets whose movement the title knows itself, such as a character whose
+ * animation just changed to other parts: the range came from (dx, dy) away, new
+ * minus old place in 16.16 native pixels, and moves as one rigid piece with the
+ * newer list's colours and textures. No partner is looked for. Further than
+ * max_move: not moved. Called and replaced like psx_mod_draw_owner_range(). */
+void psx_mod_draw_owner_moved(uint32_t first, uint32_t end, int32_t dx, int32_t dy);
 /* Optional. max_move: a primitive with a corner that moved more native pixels
  * than this in one frame is not blended (0 = 48). lists_per_frame: how many
  * DrawOTag calls make one picture (0 = as many as the last picture took). */

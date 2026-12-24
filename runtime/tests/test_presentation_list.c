@@ -4,6 +4,7 @@
 #include "presentation_list.h"
 #include "gpu.h"
 #include "gpu_render.h"
+#include "mod_memory.h"
 #include "mod_plugins.h"
 #include "presentation_gpu.h"
 #include <assert.h>
@@ -16,6 +17,11 @@ int g_ws_bd_stretch_on, g_ws_bd_stretch_pct, g_ws_bd_phase_mode = 1, g_ws_tex_ed
 int psx_ws_prim_in_backdrop(void) { return 0; }
 int gpu_ws_nw_flat_backdrop_enabled(void) { return 0; }
 int gpu_ws_background_requires_full_composite(void) { return 0; }
+/* 64 KiB of the packet aperture are allocated. */
+enum { ARENA = 0x80800000, ARENA_BYTES = 0x10000 };
+int psx_mod_gpu_dma_memory_contains(uint32_t address, uint32_t bytes) {
+    return bytes && psx_mod_gpu_dma_aperture_offset_for(address, bytes, ARENA_BYTES, NULL);
+}
 int gpu_ws_local_split_source_width(void) { return 0; }
 
 static const GrDrawTap *draw;
@@ -136,7 +142,7 @@ int main(void) {
     assert(tri_count == 6 && left(1) == 15.0f && top(1) == 50.0f);
     assert(left(2) == 20.0f && top(2) == 90.0f);      /* unnamed: as in the newer list */
     assert(psx_draw_list_stats_json(json, sizeof json));
-    assert(strstr(json, "\"blended\":1,\"no_partner\":0,\"jumped\":0,\"held\":0,\"unnamed\":2"));
+    assert(strstr(json, "\"blended\":1,\"moved\":0,\"no_partner\":0,\"jumped\":0,\"held\":0,\"unnamed\":2"));
     /* The end points by hand. */
     assert(psx_draw_list_write_png("x", 0.0) && left(1) == 10.0f);
     assert(psx_draw_list_write_png("x", 1.0) && left(1) == 20.0f);
@@ -181,6 +187,40 @@ int main(void) {
     sprite(OT + 0x404, 222, 50, 0);
     cmd->list(0);
     assert(!vblank(0) && vblank(0) && left(1) == 217.0f);
+
+    /* Packets in the aperture, up to its last word; the DMA walker gives their
+     * address without the segment. A range past the allocation is refused. */
+    for (int i = 0; i < 2; ++i) {
+        const uint32_t last = ARENA + ARENA_BYTES - 16;
+        flip(); begin_list();
+        psx_mod_draw_owner_range(ARENA, ARENA + 16, 20, 0);
+        psx_mod_draw_owner_range(last, last + 16, 21, 0);
+        psx_mod_draw_owner_range(ARENA + 0x100, last + 32, 22, 0);
+        sprite((ARENA & 0x1FFFFFFF) + 4, 10 + i * 10, 50, 0);
+        sprite((last & 0x1FFFFFFF) + 4, 30 + i * 10, 50, 0);
+        sprite((ARENA & 0x1FFFFFFF) + 0x104, 50 + i * 10, 50, 0);
+        cmd->list(0);
+        assert(!vblank(0) && vblank(0) == i);
+    }
+    assert(left(1) == 15.0f && left(2) == 35.0f && left(3) == 60.0f);
+
+    /* The title gives the movement: no partner, one rigid piece, newer colour. */
+    flip(); begin_list();
+    psx_mod_draw_owner_moved(OT, OT + 32, 6 * 65536, -65536 * 3);
+    sprite(OT + 4, 100, 50, 0x0000FFu);
+    sprite(OT + 20, 108, 58, 0x00FF00u);
+    psx_mod_draw_owner_moved(OT + 0x100, OT + 0x110, 49 * 65536, 0);
+    sprite(OT + 0x104, 150, 50, 0);         /* further than max_move */
+    psx_mod_draw_owner_moved(OT + 0x200, OT + 0x210, 65536, 0);
+    psx_mod_draw_owner_range(OT + 0x200, OT + 0x210, 30, PSX_MOD_DRAW_HOLD);
+    sprite(OT + 0x204, 170, 50, 0);         /* the later call wins */
+    cmd->list(0);
+    assert(!vblank(0) && vblank(0));
+    assert(left(1) == 97.0f && top(1) == 52.0f && left(2) == 105.0f && top(2) == 60.0f);
+    assert(left(3) == 150.0f && left(4) == 170.0f);
+    assert(tris[2].vertices[0].color[0] == 1.0f && tris[4].vertices[0].color[1] == 1.0f);
+    assert(psx_draw_list_stats_json(json, sizeof json));
+    assert(strstr(json, "\"blended\":0,\"moved\":2,\"no_partner\":0,\"jumped\":1,\"held\":1"));
 
     /* A cut: called with the list sent, it is for the next one; called with
      * the list still to come, for that one (and, harmlessly, the one after). */

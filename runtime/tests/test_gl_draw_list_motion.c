@@ -14,6 +14,7 @@
 uint32_t g_psx_ram_size = 2u << 20;
 static const GpuCommandTap *cmd_tap;
 void gpu_set_command_tap(const GpuCommandTap *tap) { cmd_tap = tap; }
+int psx_mod_gpu_dma_memory_contains(uint32_t address, uint32_t bytes) { (void)address; (void)bytes; return 0; }
 
 enum { W = 320, H = 240, WIDE = 426, OFF = 53, OT_BASE = 0x80010000 };
 static int s_on, s_res, s_buf, s_wide_on, s_packet;

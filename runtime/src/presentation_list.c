@@ -11,6 +11,7 @@
 #include "gpu.h"
 #include "gpu_render.h"
 #include "gpu_uv.h"
+#include "mod_memory.h"
 #include "mod_plugins.h"
 #include "presentation_gpu.h"
 #include "presentation_wide.h"
@@ -60,7 +61,8 @@ typedef struct Command {
     uint64_t owner;
     uint32_t sub, first, draws;
     uint16_t kind;
-    uint8_t named, flags;
+    uint8_t named, flags, moved;
+    float move[2];                  /* moved: new minus old place, native pixels */
     uint32_t match;                 /* newer frame: 1 + the older command */
 } Command;
 typedef struct Material { PsxPresentationMaterial m; uint32_t epoch; } Material;
@@ -82,7 +84,7 @@ typedef struct Frame {
     uint32_t epoch;
     /* GL owner: the result of pairing with an older frame. */
     uint32_t paired;
-    uint32_t blended, alone, jumped, held, unnamed;
+    uint32_t blended, moved, alone, jumped, held, unnamed;
 } Frame;
 
 static Frame s_frames[FRAMES];
@@ -92,45 +94,60 @@ static _Atomic uint32_t s_generation = 1;
 
 static struct {
     _Atomic uint64_t frames, shown, rendered, why[WHY_COUNT], late, not_ready, cut, wide_native;
-    _Atomic uint32_t primitives, blended, alone, jumped, held, unnamed, period;
+    _Atomic uint32_t primitives, blended, moved, alone, jumped, held, unnamed, period;
 } s_stats;
 
 /* ---- names -------------------------------------------------------------- */
 enum { NAMES = 65536 };
-typedef struct Name { uint64_t owner; uint32_t id, first, flags, flip; } Name;
+/* One entry per word a DMA tag can reach: main RAM and, above it, the packet
+ * aperture (mod_memory.h). Untouched pages of it cost nothing. */
+enum { NAME_WORDS = (PSX_MOD_GPU_DMA_APERTURE_BASE + PSX_MOD_GPU_DMA_APERTURE_SIZE) / 4u };
+typedef struct Name {
+    uint64_t owner;
+    uint32_t id, first, flags, flip;
+    int32_t dx, dy;
+    uint8_t moved;
+} Name;
 static Name *s_names;
-static uint32_t *s_name_map, s_name_words, s_name_next = 1;
+static uint32_t *s_name_map, s_name_next = 1;
 static uint32_t s_flips;
 
 static int smooth_wanted(void) { return s_mode != PSX_SMOOTH_MOTION_OFF && s_supported; }
 
-void psx_mod_draw_owner_range(uint32_t first, uint32_t end, uint64_t owner, uint32_t flags) {
+static void name_range(uint32_t first, uint32_t end, Name name) {
     s_supported = 1;
     if (s_mode == PSX_SMOOTH_MOTION_OFF) return;
-    const uint32_t bytes = psx_ram_live_bytes();
     first &= 0x1FFFFFFCu;
     end = ((end - 1u) & 0x1FFFFFFFu) + 1u;
-    if (!bytes || first >= end || end > bytes) return;
-    if (!s_name_map || s_name_words != bytes / 4u) {
-        free(s_name_map);
-        s_name_words = bytes / 4u;
-        s_name_map = (uint32_t *)calloc(s_name_words, sizeof *s_name_map);
-        if (!s_names) s_names = (Name *)calloc(NAMES, sizeof *s_names);
-        if (!s_name_map || !s_names) { s_name_words = 0; return; }
-    }
-    const uint32_t id = s_name_next++;
+    if (first >= end || (end > psx_ram_live_bytes() &&
+                         !psx_mod_gpu_dma_memory_contains(first, end - first))) return;
+    if (!s_name_map) s_name_map = (uint32_t *)calloc(NAME_WORDS, sizeof *s_name_map);
+    if (!s_names) s_names = (Name *)calloc(NAMES, sizeof *s_names);
+    if (!s_name_map || !s_names) return;
+    name.id = s_name_next++;
     if (!s_name_next) s_name_next = 1;
-    Name *n = &s_names[id % NAMES];
-    n->owner = owner; n->id = id; n->first = first; n->flags = flags; n->flip = s_flips;
-    for (uint32_t w = first / 4u; w < (end + 3u) / 4u && w < s_name_words; ++w) s_name_map[w] = id;
+    name.first = first;
+    name.flip = s_flips;
+    s_names[name.id % NAMES] = name;
+    for (uint32_t w = first / 4u; w < (end + 3u) / 4u; ++w) s_name_map[w] = name.id;
+}
+void psx_mod_draw_owner_range(uint32_t first, uint32_t end, uint64_t owner, uint32_t flags) {
+    Name n = { 0 };
+    n.owner = owner; n.flags = flags;
+    name_range(first, end, n);
+}
+void psx_mod_draw_owner_moved(uint32_t first, uint32_t end, int32_t dx, int32_t dy) {
+    Name n = { 0 };
+    n.moved = 1; n.dx = dx; n.dy = dy;
+    name_range(first, end, n);
 }
 
 /* A name lasts until the frame after the one it was given in: long enough to
  * build a list and draw it past the flip, too short for reused memory. */
 static const Name *name_of(uint32_t address) {
-    if (address == UINT32_MAX || !s_name_map) return NULL;
+    if (address == UINT32_MAX || !s_name_map || !s_names) return NULL;
     const uint32_t w = (address & 0x1FFFFFFFu) / 4u;
-    if (w >= s_name_words || !s_name_map[w]) return NULL;
+    if (w >= NAME_WORDS || !s_name_map[w]) return NULL;
     const Name *n = &s_names[s_name_map[w] % NAMES];
     return n->id == s_name_map[w] && s_flips - n->flip <= 1u ? n : NULL;
 }
@@ -146,7 +163,8 @@ static struct {
     uint32_t lists, last_lists, vblanks, flip_vblank, period, flags;
     /* the current command */
     uint32_t address;
-    uint8_t opcode, stretch, named, name_flags;
+    uint8_t opcode, stretch, named, name_flags, moved;
+    float move[2];
     uint64_t owner;
     uint32_t sub;
     int open;                       /* its Command exists */
@@ -259,6 +277,7 @@ static int command_open(void) {
     c->owner = R.owner; c->sub = R.sub; c->first = f->draw_count;
     c->kind = R.opcode >> 2;        /* without the blend and raw-texture bits */
     c->named = R.named; c->flags = R.name_flags;
+    c->moved = R.moved; c->move[0] = R.move[0]; c->move[1] = R.move[1];
     R.open = 1;
     return 1;
 }
@@ -592,6 +611,9 @@ static void tap_command(uint32_t address, uint8_t opcode) {
     R.named = n != NULL;
     R.owner = n ? n->owner : 0;
     R.name_flags = n ? (uint8_t)n->flags : 0;
+    R.moved = n ? n->moved : 0;
+    R.move[0] = n ? (float)n->dx / 65536.0f : 0;
+    R.move[1] = n ? (float)n->dy / 65536.0f : 0;
     R.sub = n ? ((address & 0x1FFFFFFFu) - n->first) / 4u : 0;
     /* As bd_prim_gate, asked while the command is the current one. */
     R.stretch = 0;
@@ -724,6 +746,7 @@ static void frame_ready(void *user, uint64_t version) {
     else G.next = f;
 }
 
+enum { MATCH_MOVED = -1 };          /* Command.match: by its own movement */
 static uint32_t hash_of(const Command *c) {
     uint64_t h = c->owner * 0x9E3779B97F4A7C15ull;
     h ^= (uint64_t)c->sub << 16 | c->kind;
@@ -754,18 +777,24 @@ static int pair_frames(const Frame *a, Frame *b) {
     memset(G.hash, 0, room * sizeof *G.hash);
     for (uint32_t i = 0; i < a->command_count; ++i) {
         const Command *c = &a->commands[i];
-        if (!c->named) continue;
+        if (!c->named || c->moved) continue;
         uint32_t at = hash_of(c) & (room - 1u);
         while (G.hash[at]) at = (at + 1u) & (room - 1u);
         G.hash[at] = i + 1u;        /* equal names stay in list order */
     }
     const float limit = (float)atomic_load(&s_move_limit);
-    b->blended = b->alone = b->jumped = b->held = b->unnamed = 0;
+    b->blended = b->moved = b->alone = b->jumped = b->held = b->unnamed = 0;
     for (uint32_t i = 0; i < b->command_count; ++i) {
         Command *c = &b->commands[i];
         c->match = 0;
         if (!c->named) { ++b->unnamed; continue; }
         if (c->flags & (PSX_MOD_DRAW_CUT | PSX_MOD_DRAW_HOLD)) { ++b->held; continue; }
+        if (c->moved) {             /* the title knows: no partner needed */
+            if (fabsf(c->move[0]) > limit || fabsf(c->move[1]) > limit) { ++b->jumped; continue; }
+            c->match = (uint32_t)MATCH_MOVED;
+            ++b->moved;
+            continue;
+        }
         uint32_t at = hash_of(c) & (room - 1u), found = 0;
         for (; G.hash[at]; at = (at + 1u) & (room - 1u)) {
             if (G.hash[at] == UINT32_MAX) continue;      /* used by an earlier twin */
@@ -794,6 +823,7 @@ static int pair_frames(const Frame *a, Frame *b) {
     b->paired = a->serial + 1u;
     atomic_store(&s_stats.primitives, b->command_count);
     atomic_store(&s_stats.blended, b->blended);
+    atomic_store(&s_stats.moved, b->moved);
     atomic_store(&s_stats.alone, b->alone);
     atomic_store(&s_stats.jumped, b->jumped);
     atomic_store(&s_stats.held, b->held);
@@ -883,7 +913,9 @@ static int emit_material(Output *out, const Frame *b, const Draw *d, int pass) {
     return 1;
 }
 
-static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d, const Draw *o, int pass) {
+/* o: the same draw in the older list. move: how far it came instead. */
+static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d, const Draw *o,
+                     const float *move, int pass) {
     PsxPresentationDrawVertex v[3];
     const int n = d->shape == SHAPE_LINE ? 2 : 3;
     float lo = 0, hi = 0;
@@ -892,15 +924,15 @@ static int emit_draw(Output *out, const Frame *a, const Frame *b, const Draw *d,
         float x = d->x[j], y = d->y[j], now[4];
         if (d->fill) fill_color(d->color[j], b->accurate, now);
         else for (int e = 0; e < 4; ++e) now[e] = e < 3 ? (float)(d->color[j] >> (8 * e) & 255u) / 255.0f : 1.0f;
-        if (o) {
-            float mx = out->back * (place_x(b, d, j) - place_x(a, o, j));
-            float my = out->back * (place_y(b, d, j) - place_y(a, o, j));
+        if (o || move) {
+            float mx = out->back * (move ? move[0] : place_x(b, d, j) - place_x(a, o, j));
+            float my = out->back * (move ? move[1] : place_y(b, d, j) - place_y(a, o, j));
             if (!d->precise && out->grid > 0) {   /* whole output pixels keep sprites sharp */
                 mx = floorf(mx * out->grid + 0.5f) / out->grid;
                 my = floorf(my * out->grid + 0.5f) / out->grid;
             }
             x += mx; y += my;
-            if (!d->fill && !o->fill)
+            if (o && !d->fill && !o->fill)
                 for (int e = 0; e < 3; ++e)
                     now[e] += out->back * (now[e] - (float)(o->color[j] >> (8 * e) & 255u) / 255.0f);
         }
@@ -961,11 +993,12 @@ static uint64_t render_between(const Frame *a, Frame *b, const Frame *at, double
     for (int pass = first; pass <= last; ++pass)
         for (uint32_t i = 0; i < b->command_count; ++i) {
             const Command *c = &b->commands[i];
-            const Draw *o = c->match ? &a->draws[a->commands[c->match - 1u].first] : NULL;
+            const float *move = c->match == (uint32_t)MATCH_MOVED ? c->move : NULL;
+            const Draw *o = c->match && !move ? &a->draws[a->commands[c->match - 1u].first] : NULL;
             for (uint32_t k = 0; k < c->draws; ++k) {
                 const Draw *d = &b->draws[c->first + k];
                 if ((d->where & (pass == PASS_WIDE ? IN_WIDE : IN_NATIVE)) &&
-                    !emit_draw(&out, a, b, d, o ? o + k : NULL, pass)) return 0;
+                    !emit_draw(&out, a, b, d, o ? o + k : NULL, move, pass)) return 0;
             }
         }
     if (!out.triangles || !psx_presentation_gpu_render(G.triangles, out.triangles, G.materials, out.materials)) return 0;
@@ -1000,7 +1033,7 @@ static uint64_t draw_moment(double after, int *waiting) {
     double t;
     const int found = moment(after, &a, &b, &t);
     if (waiting) *waiting = found < 0;
-    if (found <= 0 || !pair_frames(a, b) || !b->blended) return 0;
+    if (found <= 0 || !pair_frames(a, b) || !(b->blended || b->moved)) return 0;
     if (G.wide && b->wide <= 0) { atomic_fetch_add(&s_stats.wide_native, 1); return 0; }
     return render_between(a, b, G.shown, t, G.wide);
 }
@@ -1115,14 +1148,15 @@ int psx_draw_list_stats_json(char *out, size_t capacity) {
     int n = snprintf(out, capacity,
         "\"mode\":\"%s\",\"supported\":%s,\"active\":%s,\"late_mode\":%s,\"max_move\":%u,"
         "\"frames\":%llu,\"shown\":%llu,\"rendered\":%llu,"
-        "\"last\":{\"primitives\":%u,\"blended\":%u,\"no_partner\":%u,\"jumped\":%u,\"held\":%u,"
+        "\"last\":{\"primitives\":%u,\"blended\":%u,\"moved\":%u,\"no_partner\":%u,\"jumped\":%u,\"held\":%u,"
         "\"unnamed\":%u,\"vblanks\":%u},"
         "\"next_not_drawn\":%llu,\"drew_after_handover\":%llu,\"cut\":%llu,\"wide_native\":%llu,\"native\":{",
         modes[s_mode], s_supported ? "true" : "false", s_installed ? "true" : "false",
         atomic_load(&s_hold_mode) ? "true" : "false", s_max_move,
         (unsigned long long)atomic_load(&s_stats.frames), (unsigned long long)atomic_load(&s_stats.shown),
         (unsigned long long)atomic_load(&s_stats.rendered), atomic_load(&s_stats.primitives),
-        atomic_load(&s_stats.blended), atomic_load(&s_stats.alone), atomic_load(&s_stats.jumped),
+        atomic_load(&s_stats.blended), atomic_load(&s_stats.moved), atomic_load(&s_stats.alone),
+        atomic_load(&s_stats.jumped),
         atomic_load(&s_stats.held), atomic_load(&s_stats.unnamed), atomic_load(&s_stats.period),
         (unsigned long long)atomic_load(&s_stats.not_ready), (unsigned long long)atomic_load(&s_stats.late),
         (unsigned long long)atomic_load(&s_stats.cut), (unsigned long long)atomic_load(&s_stats.wide_native));
