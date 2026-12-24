@@ -88,7 +88,8 @@ uint32_t g_psx_vblank_cycles=564480u;
 /* Frontend hooks of the present path (host overlays, pacing, rings). */
 int host_osd_image(const uint32_t **p,int *w,int *h){*p=NULL;*w=*h=0;return 0;}
 int host_osd_volume_image(const uint32_t **p,int *w,int *h){*p=NULL;*w=*h=0;return 0;}
-int host_osd_needs_present(void){return 0;}
+static int g_osd_busy;                  /* a host message is on screen */
+int host_osd_needs_present(void){return g_osd_busy;}
 void host_osd_present_done(void){}
 int psx_rewind_overlay_image(const uint32_t **p,int *w,int *h){*p=NULL;*w=*h=0;return 0;}
 float psx_rewind_slide(void){return 0.0f;}
