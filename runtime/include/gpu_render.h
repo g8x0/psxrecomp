@@ -161,6 +161,48 @@ int  gr_wide_dump_full(uint32_t *out, int cap_pixels, int *ow, int *oh, int base
 int  gr_render_wide_display(uint32_t *out, int pitch, int base_x,
                             int disp_y, int disp_h);
 
+/* ---- Draw tap -----------------------------------------------------------
+ * An optional observer of the draws and VRAM changes that reach the facade
+ * (presentation_list.c records the draw list through it). NULL (the default)
+ * costs one test per call. The tap runs before the backend, on the emulation
+ * thread, sees positions with the draw offset already added, and must not call
+ * a gr_* drawing entry point. vram and copy are also called after the change. */
+typedef struct GrDrawState {
+    int semi, semi_mode, mask_set, mask_check, dither;
+    uint32_t texture_window;
+    int mod_r, mod_g, mod_b, mod_raw;
+    int precise;                     /* next triangle only: 16.16 positions */
+    int32_t precise_xy[6];
+    int perspective;                 /* next triangle only */
+    float q[3];
+    int area[4];                     /* x1, y1, x2, y2 inclusive */
+    int wide_width, wide_offset;     /* 0 = no native-wide surface */
+    int wide_target;                 /* a wide surface is the mirror target */
+    int wide_base;
+    int view_enabled, view_shift, view_pad_left, view_pad_right;
+} GrDrawState;
+typedef struct GrDrawTap {
+    /* uv is NULL for an untextured triangle; colours are 0x00BBGGRR (texture
+     * modulation when textured). */
+    void (*triangle)(const GrDrawState *s, const int x[3], const int y[3],
+                     const int *u, const int *v, const uint32_t c[3], int gouraud,
+                     uint16_t clut_x, uint16_t clut_y, uint16_t texpage, int raw);
+    /* uv is {u0, v0, u1, v1}, NULL for a flat rectangle. */
+    void (*rect)(const GrDrawState *s, int x, int y, int w, int h, const int *uv,
+                 uint32_t c, uint16_t clut_x, uint16_t clut_y, uint16_t texpage);
+    void (*line)(const GrDrawState *s, int x0, int y0, uint32_t c0,
+                 int x1, int y1, uint32_t c1, int gouraud);
+    void (*fill)(const GrDrawState *s, int x, int y, int w, int h, uint16_t color);
+    /* sides: bit 0 left margin, bit 1 right margin, 4 = the full width. */
+    void (*wide_clear)(const GrDrawState *s, int base_x, int y, int h,
+                       uint16_t color, int sides);
+    void (*vram)(int x, int y, int w, int h, int after);
+    /* A draw the observer cannot reproduce from these calls. */
+    void (*unsupported)(void);
+} GrDrawTap;
+void gr_set_draw_tap(const GrDrawTap *tap);
+const GrDrawState *gr_draw_state(void);
+
 /* ---- Backend vtable -----------------------------------------------------
  * A backend supplies the same set of functions.  gpu_gl_renderer.c (Phase 2)
  * provides gl_backend_get(); until it does, requesting OpenGL falls back to

@@ -95,7 +95,9 @@ the same keys (Game default is the unset key). Internal resolution, antialiasing
 and dithering apply live; the rest at the quick restart. No row changes during a
 netplay match except antialiasing and dithering. The menu's volume is saved too.
 `video.integer_scaling` (whole-pixel scaling, `config_schema.md`) also applies live,
-through `setting_set`, netplay included.
+through `setting_set`, netplay included. So does `video.smooth_motion`
+(`off`, `60`, `display`), which only does something in a game whose title names its
+draw lists.
 
 `setting_get`, `setting_set` and `setting_reset` (`psx_menu_host.h`) give a menu
 provider every setting on these pages by its `section.key` name, plus the

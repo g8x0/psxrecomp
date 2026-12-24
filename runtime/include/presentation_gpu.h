@@ -8,8 +8,12 @@ extern "C" {
 enum {
     PSX_PRESENTATION_TEXTURED = 1, PSX_PRESENTATION_RAW_TEXTURE = 2,
     PSX_PRESENTATION_MASK_SET = 4, PSX_PRESENTATION_MASK_CHECK = 8,
-    PSX_PRESENTATION_DITHER = 16
+    PSX_PRESENTATION_DITHER = 16,
+    PSX_PRESENTATION_PLACED = 32 /* OpenGL: place_x, scale_x and center_x below */
 };
+/* Triangle flag beside PSX_PRESENTATION_AFFINE_UV: vertices 0 and 1 are a line,
+ * drawn as the native renderer draws one at internal resolution 1. OpenGL. */
+enum { PSX_PRESENTATION_LINE = 8 };
 typedef struct PsxPresentationMaterial {
     uint64_t texture_version; /* retained immutable native-word texture */
     uint32_t flags, texture_window;
@@ -18,6 +22,11 @@ typedef struct PsxPresentationMaterial {
     int16_t clip[4]; /* inclusive native VRAM draw area */
     uint16_t uv_limits[4];
     uint8_t filter; /* 0 nearest, 1 bilinear, 2 stable, 3 xBR */
+    /* PLACED: x is drawn at (x - center_x) * scale_x + center_x + place_x while
+     * dithering keeps the pattern of x itself, as the native-wide surface does.
+     * The clip is in placed coordinates. Unused otherwise. */
+    int16_t place_x;
+    float scale_x, center_x;
 } PsxPresentationMaterial;
 
 /* Source-geometry integration for OpenGL and Vulkan. Calls serialize with
@@ -67,12 +76,22 @@ int psx_presentation_gpu_output_ready(uint64_t output_version);
 typedef int (*PsxPresentationProvider)(void *user,int display_x,int display_y,
     int width,int height,int repeated,int output_crop[4]);
 void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *user);
+int psx_presentation_gpu_has_provider(void);
+/* Internal resolution of the private target: output pixels per native one. */
+int psx_presentation_gpu_output_scale(void);
+/* Opt in to show the provider's picture in place of a native-wide one too: its
+ * crop is then {0,display_y,wide_width,height}. Default off: a wide present
+ * asks the provider but shows the native picture. */
+void psx_presentation_gpu_set_wide_replace(int enabled);
 
 /* Optional companion to the ordinary midpoint provider. Runs on the GL owner
  * in available time before a native deadline, using the same immutable pair.
  * Return the private output version rendered for alpha, or zero on refusal.
  * Display-rate extras currently require OpenGL. Passing NULL disables them. */
 typedef uint64_t (*PsxPresentationPrepareFn)(void *user, double alpha);
+/* Prepare result: the newer frame is still being drawn; ask again shortly,
+ * while the slot has time left. */
+#define PSX_PRESENTATION_NOT_READY UINT64_MAX
 void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare);
 /* Optional-image target, never the guest's logic or native-image rate.
  * Zero follows the current display; explicit rates are 1..1000 images/sec.

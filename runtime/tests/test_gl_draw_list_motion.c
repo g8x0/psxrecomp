@@ -1,0 +1,253 @@
+/* Smooth motion from named draw lists (presentation_list.c) on a real, hidden
+ * OpenGL context, driven through the renderer facade the way gpu.c drives it.
+ *   - the newer list drawn again at t = 1 is the native picture, at internal
+ *     resolution, 4:3 and native-wide: every primitive kind is reproduced
+ *   - half way, a named quad at x 10 then 20 is at 15 and an unnamed one is
+ *     where the newer list has it, also in the pictures the window shows
+ *   - guest VRAM is the same words with smooth motion on and off
+ * Original source-owned scene; no retail payload. */
+#define main rt_fixture_main
+#include "test_gl_render_thread.c"
+#undef main
+#include "presentation_list.c"
+
+uint32_t g_psx_ram_size = 2u << 20;
+static const GpuCommandTap *cmd_tap;
+void gpu_set_command_tap(const GpuCommandTap *tap) { cmd_tap = tap; }
+
+enum { W = 320, H = 240, WIDE = 426, OFF = 53, OT_BASE = 0x80010000 };
+static int s_on, s_res, s_buf, s_wide_on, s_packet;
+static int s_below;                     /* buffers one above the other, else side by side */
+#define BX(b) (s_below ? 0 : (b) * W)
+#define BY(b) (s_below ? (b) * 256 : 0)
+
+static void cmd(int opcode, int named) {
+    const uint32_t at = OT_BASE + 64u * (uint32_t)s_packet++;
+    if (named) psx_mod_draw_owner_range(at, at + 40, (uint64_t)s_packet, 0);
+    g_prim_id = s_packet;
+    if (cmd_tap) cmd_tap->command(at, (uint8_t)opcode);
+}
+static void upload(int x, int y, int w, int h, uint16_t seed) {
+    static uint16_t p[64 * 64];
+    for (int i = 0; i < w * h; ++i) p[i] = (uint16_t)((seed * (i + 3)) ^ (i >> 2)) & 0x7FFF;
+    cmd(0xA0, 0);
+    cpu_upload(x, y, w, h, p);
+}
+
+/* One picture into the hidden buffer; m is how far the named things moved. */
+static void picture(int m) {
+    const int bx = BX(s_buf ^ 1), by = BY(s_buf ^ 1);
+    if (cmd_tap) cmd_tap->list(1);
+    s_packet = 0;
+    gr_set_draw_area(bx, by, bx + W - 1, by + H - 1);
+    gr_set_draw_offset(bx, by);
+    if (s_wide_on) gr_wide_set_target(bx);
+    if (s_wide_on == 3) gr_wide_set_view(1, 7, 4, 3);
+    mask_bits(0, 0);
+    gr_set_semi_transparency(0, 0);
+    gr_set_dither(0);
+    cmd(0x02, 0);
+    gr_fill_rect(bx, by, W, H, 0x2104);
+    if (s_wide_on) gr_wide_clear(bx, by, H, 0x2104);
+    gr_set_color_modulation(128, 128, 128, 0);
+    cmd(0x60, 1); gr_draw_flat_rect(bx + 10 + m, by + 20, 16, 16, 0x001F);     /* red, named */
+    cmd(0x60, 0); gr_draw_flat_rect(bx + 10 + m, by + 50, 16, 16, 0x03E0);     /* green, unnamed */
+    gr_set_dither(1);
+    cmd(0x30, 1); gr_draw_gouraud_triangle(bx - 40 + m, by + 80, 0x0000F8, bx + 90 + m, by + 85, 0x00F800,
+                                           bx + 10, by + 130, 0xF80000);
+    gr_set_precise_triangle(1, (bx + 100) * 65536 + 20000, (by + 80) * 65536 + 9000, (bx + 160) * 65536 + 7000,
+                            (by + 90) * 65536, (bx + 110) * 65536, (by + 140) * 65536 + 31000);
+    cmd(0x20, 1); gr_draw_flat_triangle(bx + 100, by + 80, bx + 160, by + 90, bx + 110, by + 140, 0x56B5);
+    cmd(0x34, 1); gr_draw_shaded_textured_triangle(bx + 170, by + 80, 0, 0, 0x808080, bx + 230, by + 84, 63, 4, 0x6090B0,
+                                                   bx + 172, by + 140, 8, 63, 0xB09060, 704, 256, 0x000B, 0);
+    gr_set_precise_triangle(1, (bx + 240) * 65536, (by + 80) * 65536, (bx + 300) * 65536 + 40000, (by + 84) * 65536,
+                            (bx + 242) * 65536, (by + 140) * 65536);
+    gr_set_perspective_triangle(1, 1.0f, 0.4f, 0.7f);
+    cmd(0x24, 1); gr_draw_textured_triangle(bx + 240, by + 80, 0, 0, bx + 300, by + 84, 63, 4, bx + 242, by + 140, 8, 63,
+                                            704, 256, 0x000B);
+    gr_set_texture_window(0x00083);
+    cmd(0x24, 1); gr_draw_textured_triangle(bx + 250, by + 20, 0, 0, bx + 310, by + 24, 63, 4, bx + 252, by + 70, 8, 63,
+                                            704, 256, 0x000B);
+    gr_set_texture_window(0);
+    gr_set_dither(0);
+    cmd(0x64, 1); gr_draw_textured_rect(bx + 60 + m, by + 20, 48, 40, 3, 5, 704, 256, 0x000B);
+    cmd(0x2C, 1); gr_draw_textured_rect_scaled(bx + 120, by + 20, 40, 30, 40, 5, 8, 35, 704, 256, 0x000B);
+    cmd(0x40, 1); gr_draw_line(bx + 10, by + 150, bx + 70 + m, by + 172, 0x7FFF);
+    cmd(0x40, 1); gr_draw_line(bx + 80, by + 175, bx + 72, by + 150, 0x7C1F);
+    cmd(0x50, 1); gr_draw_shaded_line(bx + 90, by + 150, 0x0000F8, bx + 91 + m, by + 178, 0xF8F800);
+    for (int k = 0; k < 4; ++k) {
+        gr_set_semi_transparency(1, k);
+        cmd(0x62, 1); gr_draw_flat_rect(bx + 110 + k * 30, by + 150, 24, 20, 0x294A);
+        cmd(0x66, 1); gr_draw_textured_rect(bx + 110 + k * 30, by + 160, 24, 20, k * 3, 0, 704, 256, 0x000B);
+    }
+    gr_set_semi_transparency(0, 0);
+    mask_bits(1, 0);
+    cmd(0x60, 1); gr_draw_flat_rect(bx + 240, by + 150, 20, 20, 0x4210);
+    mask_bits(0, 1);
+    cmd(0x60, 1); gr_draw_flat_rect(bx + 230, by + 145, 50, 40, 0x7FE0);
+    mask_bits(0, 0);
+    /* The same texels uploaded twice in one frame, each drawn from. */
+    upload(640, 100, 32, 16, (uint16_t)(0x1357 + m));
+    cmd(0x64, 1); gr_draw_textured_rect(bx + 20, by + 190, 32, 16, 0, 100, 704, 256, 0x010A);
+    upload(640, 100, 32, 16, (uint16_t)(0x2461 + m));
+    cmd(0x64, 1); gr_draw_textured_rect(bx + 60, by + 190, 32, 16, 0, 100, 704, 256, 0x010A);
+    /* Past both sides of the 4:3 picture, for the wide margins. */
+    cmd(0x60, 1); gr_draw_flat_rect(bx - 45, by + 200, 60, 12, 0x03FF);
+    cmd(0x60, 1); gr_draw_flat_rect(bx + 300, by + 200, 60, 12, 0x7C10);
+    /* A full-screen fade. */
+    gr_set_semi_transparency(1, 0);
+    cmd(0x62, 0); gr_draw_flat_rect(bx, by + 0, W, H, 0x0C63);
+    gr_set_semi_transparency(0, 0);
+    if (cmd_tap) cmd_tap->list(0);
+}
+static void flip(void) {
+    s_buf ^= 1;
+    if (cmd_tap) cmd_tap->flip(BX(s_buf), BY(s_buf), W, H);
+}
+static void vblank(void) {
+    psx_draw_list_vblank(gl_renderer_accurate_blending() ? PSX_DRAW_LIST_ACCURATE : 0);
+    if (!s_wide_on || !gl_renderer_present_wide_fbo_shutter(BX(s_buf), BY(s_buf), H, 0, WS_SHUTTER_OPEN_FULL))
+        gl_renderer_present_vram(BX(s_buf), BY(s_buf), W, H, 0, 0);
+    gl_renderer_render_thread_frame_boundary();
+    if (gl_renderer_render_thread_active()) rt_drain();   /* a busy one may skip pictures */
+}
+
+static uint8_t *grab(GLuint fbo, int x, int w) {
+    uint8_t *p = (uint8_t *)malloc((size_t)w * H * s_res * s_res * 4);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(x * s_res, BY(s_buf) * s_res, w * s_res, H * s_res, GL_RGBA, GL_UNSIGNED_BYTE, p);
+    return p;
+}
+static void compare(const char *label, GLuint native, int nx, int px, int w) {
+    uint8_t *a = grab(native, nx, w), *b = grab(s_pgpu_fbo, px, w);
+    const int stride = w * s_res;
+    int worst = 0, bad = 0, at = -1;
+    for (int i = 0; i < stride * H * s_res; ++i)
+        for (int c = 0; c < 3; ++c) {
+            const int d = abs(a[i * 4 + c] - b[i * 4 + c]);
+            if (d > worst) { worst = d; at = i; }
+            if (d > 1) ++bad;
+        }
+    printf("%s scale %d: %d channels differ by more than 1, worst %d at %d,%d\n", label, s_res, bad,
+           worst, at < 0 ? 0 : at % stride / s_res, at < 0 ? 0 : at / stride / s_res);
+    if (getenv("MOTION_DUMP")) {
+        char n[256]; snprintf(n, sizeof n, "%s/%s-%d-%d.ppm", getenv("MOTION_DUMP"), w == W ? "std" : "wide", s_res, s_below);
+        FILE *f = fopen(n, "wb"); fprintf(f, "P6 %d %d 255\n", stride, H * s_res * 2);
+        for (int k = 0; k < 2; ++k) for (int i = 0; i < stride * H * s_res; ++i) fwrite((k ? b : a) + i * 4, 1, 3, f);
+        fclose(f);
+    }
+    check(bad == 0, label);
+    free(a); free(b);
+}
+/* Left edge, in native pixels, of the first strongly red / green run in a row
+ * of an image (bottom-up or not: the row is given in image rows). */
+static double edge(const uint8_t *p, int stride, int row, int green) {
+    for (int x = 0; x < stride; ++x) {
+        const uint8_t *q = p + (size_t)(row * stride + x) * 4;
+        if (q[green] > 100 && q[1 - green] < 60 && q[2] < 60) return (double)x / s_res;
+    }
+    return -1;
+}
+
+static uint64_t run(int on, int wide, int scale, int threaded) {
+    char stats[2048];
+    s_on = on; s_wide_on = wide; s_res = scale; s_buf = 0;
+    gl_renderer_step_internal_scale_now(scale);
+    g_bg_full = wide == 2;                  /* a stretched backdrop: no 4:3 middle */
+    gr_wide_set_view(0, 0, 0, 0);
+    if (wide) gr_wide_configure(WIDE, OFF); else { gr_wide_disable_target(); gr_wide_configure(0, 0); }
+    if (threaded) check(gl_renderer_render_thread_start(2) == 1, "render thread started");
+    psx_draw_list_set_mode(on ? PSX_SMOOTH_MOTION_60 : PSX_SMOOTH_MOTION_OFF);
+    if (on) psx_mod_draw_interpolation_config(0, 0, 0);
+    psx_draw_list_vblank(0);
+    check((cmd_tap != NULL) == on, "installed only when on");
+    psx_present_seq_start(0);
+    for (int f = 0; f < 6; ++f) {
+        if (threaded && f == 3) { psx_present_seq_start(3); }
+        picture(f * 10);
+        vblank(); vblank();
+        flip();
+    }
+    vblank();
+    if (on) {
+        check(psx_draw_list_stats_json(stats, sizeof stats), "stats");
+        printf("%s\n", stats);
+        check(psx_draw_list_write_png("motion.png", 1.0), "picture at t = 1");
+        /* The last pair is the shown frame and the one before it. */
+        if (wide) {
+            GLuint fbo = 0;
+            for (int i = 0; i < WIDE_MAX_SURF; ++i) if (s_wide_fbo[i] && s_wide_base[i] == BX(s_buf)) fbo = s_wide_fbo[i];
+            check(fbo != 0, "wide surface");
+            compare("wide replay equals native", fbo, 0, 0, WIDE);
+        } else compare("replay equals native", s_hr_fbo, BX(s_buf), BX(s_buf), W);
+        check(psx_draw_list_write_png("motion.png", 0.5), "picture at t = 0.5");
+        const int x = wide ? 0 : BX(s_buf), w = wide ? WIDE : W, shift = !wide ? 0 : wide == 3 ? OFF + 7 : OFF;
+        uint8_t *p = grab(s_pgpu_fbo, x, w);
+        const double red = edge(p, w * scale, 28 * scale, 0), green = edge(p, w * scale, 58 * scale, 1);
+        printf("half way: named %.2f, unnamed %.2f\n", red - shift, green - shift);
+        /* Every third packet is tagged as backdrop; without a 4:3 middle it is stretched. */
+        const double still = wide >= 2 ? (60 - 160) * (double)WIDE / W + 160 : 60;
+        check(red - shift == 55 && fabs(green - shift - still) < 0.6, "named quad half way, unnamed as in the newer list");
+        free(p);
+        if (threaded) {
+            /* What the window showed: as drawn, half way, as drawn. */
+            check(psx_present_seq_count() == 3, "three shown pictures");
+            const double want[3] = { 30, 35, 40 };
+            for (int i = 0; i < 3; ++i) {
+                int iw, ih, kind; uint64_t t;
+                const uint8_t *q = psx_present_seq_get(i, &iw, &ih, &kind, &t);
+                if (!q) { check(0, "shown picture"); continue; }
+                const double at = edge(q, iw, 28 * scale, 0) - shift;
+                printf("shown %d: %.2f\n", i, at);
+                check(at == want[i], "shown picture position");
+            }
+        }
+    }
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
+    psx_draw_list_vblank(0);
+    check(cmd_tap == NULL, "off removes it");
+    static uint16_t out[1024 * 512];
+    gr_vram_transfer_out(0, 0, 1024, 512, out);
+    if (threaded) gl_renderer_render_thread_stop();
+    return fnv(out, sizeof out, 0xcbf29ce484222325ull);
+}
+
+int main(void) {
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#if defined(__APPLE__)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+#endif
+    SDL_Window *win = SDL_CreateWindow("Smooth motion hidden test", 0, 0, 640, 480,
+                                       SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (!win) { fprintf(stderr, "SKIP no window\n"); return 77; }
+    gr_set_backend(GR_BACKEND_OPENGL);
+    gr_init(vram);
+    gr_set_scale(4);
+    gl_renderer_set_dynamic_resolution(1);
+    gl_renderer_set_swap_interval(0);
+    if (!gl_renderer_init_context(win)) { fprintf(stderr, "SKIP no GL context\n"); return 77; }
+    static uint16_t page[64 * 64], clut[16];
+    for (int i = 0; i < 64 * 64; i++) page[i] = (uint16_t)((i * 0x1357u) ^ (i >> 3));
+    for (int i = 0; i < 16; i++) clut[i] = (uint16_t)(i ? (0x0421u * (unsigned)i) | (i & 1) << 15 : 0);
+    cpu_upload(704, 0, 64, 64, page);
+    cpu_upload(704, 256, 16, 1, clut);
+    for (int accurate = 0; accurate < 2; ++accurate) {
+        gl_renderer_set_accurate_blending(accurate);
+        s_below = accurate;
+        for (int wide = 0; wide < 4; ++wide)
+            for (int scale = 1; scale <= 4; scale += 3)
+                for (int threaded = 0; threaded < 2; ++threaded) {
+                    printf("-- accurate %d wide %d scale %d thread %d\n", accurate, wide, scale, threaded);
+                    const uint64_t off = run(0, wide, scale, threaded), on = run(1, wide, scale, threaded);
+                    check(on == off, "guest VRAM is the same on and off");
+                }
+    }
+    check(glGetError() == GL_NO_ERROR, "GL errors");
+    printf("checks=%d failures=%d\n", checks, failures);
+    gl_renderer_shutdown(); SDL_DestroyWindow(win); SDL_Quit();
+    return failures ? 1 : 0;
+}

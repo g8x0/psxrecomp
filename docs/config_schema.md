@@ -1127,6 +1127,23 @@ are never affected. It pairs with the existing `fmv_filter` upscale choice
 `PSX_FMV_CHROMA=0|1` overrides it for one run and the `fmv_chroma` TCP
 command switches it live.
 
+### Smooth motion (`smooth_motion`)
+
+```toml
+[video]
+smooth_motion = "off"   # default; "60" or "display"
+```
+
+For games that draw 30 or 20 pictures per second and whose title code names what
+it draws ([FRAME_GENERATION.md](FRAME_GENERATION.md), "Named draw lists"): shows
+pictures between the game's own, drawn from the game's draw lists with every
+named primitive part of the way. `"60"` fills the VBlanks at which the game
+repeats a picture; `"display"` also uses a faster display's refreshes (needs
+`render_thread` and `present_thread`). Other games ignore it. Nothing the game
+can read changes. OpenGL only; the native pictures stay with replacement
+textures, the PGXP depth buffer, movies, fast-forward and netplay.
+`PSX_SMOOTH_MOTION=off|60|display` overrides it for one run.
+
 ### Whole-pixel scaling (`integer_scaling`)
 
 ```toml

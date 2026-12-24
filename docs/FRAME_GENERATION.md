@@ -95,3 +95,60 @@ rather than introduce prediction or additional source-frame latency.
 
 Track implementation and final qualification in central Beads issue
 `beads-eio.3.445`.
+
+## Named draw lists (`[video] smooth_motion`)
+
+The path above needs a title that captures its models and cameras. A title whose
+scene is mostly 2D packets (sprites, map cells, text over projected polygons) can
+use `presentation_list.c` instead: the runtime records each picture's draw list
+and draws the newer of two lists again with the primitives both have moved part
+of the way. Correspondence is still never inferred. The title names it:
+
+```c
+/* after an actor, map cell or effect has written its GPU packets */
+psx_mod_draw_owner_range(first, end, owner, 0);
+```
+
+`owner` is any number that stays the same for the same thing in both frames. A
+primitive is paired with the one of the same owner, at the same offset in the
+range, of the same GP0 kind; the k-th such use of one packet pairs with the k-th.
+Call it every frame before the list is sent, for unchanged packets too. Flags:
+`PSX_MOD_DRAW_CUT` (do not blend this owner this frame) and `PSX_MOD_DRAW_HOLD`
+(fixed to the screen: menus, text). `psx_mod_draw_interpolation_config()` sets the
+longest move that is blended (48 native pixels by default), how many lists make a
+picture, and late submission; `psx_mod_draw_interpolation_cut()` starts over at a
+map change or camera cut. Savestate loads, rewind, fast-forward, movies and
+netplay need no call. `psx_mod_draw_interpolation_active()` tells a title whether
+the naming is worth doing.
+
+What is drawn:
+
+- Order, texture coordinates, textures, blending and clips are the newer list's.
+  Positions and vertex colours move. Sprites and unprecise polygons move by whole
+  output pixels, so they stay as sharp as native ones.
+- No partner, `HOLD`, `CUT`, unnamed, or moved too far: as in the newer list. That
+  is not an error. Something that enters at the screen edge has no partner in its
+  first frame, so a title that culls exactly at the edge should draw a margin.
+- Nothing blended at all: the native picture stays.
+
+A picture is everything drawn into the hidden buffer between two changes of the
+display start (GP1(05h)). With the usual VSync, PutDispEnv, DrawOTag loop the next
+list is complete soon after the flip, so the repeats of the picture on screen
+already move toward it and nothing is shown later than without the setting. A game
+that sends its list just before the flip needs `PSX_MOD_DRAW_INTERPOLATION_LATE`:
+each new picture is then reached a VBlank or so later.
+
+Textures come from VRAM snapshots. When a frame uploads, copies, fills or draws
+over texels it has already used, the snapshot before that change is kept, up to
+three per frame. The native picture stays, with the reason counted, for: one
+buffer only, drawing on the shown buffer, sampling the frame's own picture, more
+VRAM changes than that, host texture banks, projected mod geometry, replacement
+textures, the PGXP depth buffer and the software and Vulkan renderers. A title
+that installs its own presentation provider keeps it.
+
+The debug command `draw_list` reports the last pair (blended, no partner, jumped,
+held, unnamed) and those counts, and with `"png":"path","percent":50` saves the
+picture that far between the last two frames, with the window hidden too. 100
+draws the newer list unmoved, which must look like the native picture.
+`presentation_list_test` covers the pairing rules, `gl_draw_list_motion_test` the
+pixels and that guest VRAM is the same with the setting on and off.

@@ -1012,6 +1012,19 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-dithering-results")
         set_tests_properties(gl_dithering_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+        # [video] smooth_motion: a draw list drawn again equals the native
+        # picture, a named quad is half way at the midpoint, guest VRAM is the
+        # same on and off; 1x/4x, 4:3/native-wide, render thread off and on.
+        add_test(NAME gl_draw_list_motion_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --single
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_draw_list_motion.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "${_gl_scale_sdl_inc}"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-draw-list-motion-results")
+        set_tests_properties(gl_draw_list_motion_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
         unset(_gl_scale_sdl_inc)
     else()
         message(STATUS "gl_scale_invariance_test: not registered (needs macOS, Linux or MinGW, Python 3 and SDL3)")
@@ -2919,6 +2932,16 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         target_link_libraries(presentation_draw_test PRIVATE m)
     endif()
     add_test(NAME presentation_draw_test COMMAND presentation_draw_test)
+
+    add_executable(presentation_list_test tests/test_presentation_list.c src/presentation_list.c)
+    target_include_directories(presentation_list_test PRIVATE include)
+    if(MSVC)
+        target_compile_options(presentation_list_test PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(presentation_list_test PRIVATE -UNDEBUG)
+        target_link_libraries(presentation_list_test PRIVATE m)
+    endif()
+    add_test(NAME presentation_list_test COMMAND presentation_list_test)
 
     add_executable(retired_render_pass_test
         tests/test_retired_render_pass.c src/render_pass_frame.c)

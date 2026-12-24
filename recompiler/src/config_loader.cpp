@@ -1162,6 +1162,14 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
             rt.video_fmv_chroma_smoothing = toml::find<bool>(video, "fmv_chroma_smoothing");
         if (video.contains("integer_scaling"))
             rt.video_integer_scaling = toml::find<bool>(video, "integer_scaling");
+        if (video.contains("smooth_motion")) {
+            const auto mode = toml::find<std::string>(video, "smooth_motion");
+            if (mode == "off")          rt.video_smooth_motion = 0;
+            else if (mode == "60")      rt.video_smooth_motion = 1;
+            else if (mode == "display") rt.video_smooth_motion = 2;
+            else throw std::runtime_error(fmt::format(
+                "[video] smooth_motion must be \"off\", \"60\" or \"display\": {}", mode));
+        }
         if (video.contains("texture_lod")) {
             const auto mode = toml::find<std::string>(video, "texture_lod");
             if (mode == "off")         rt.video_texture_lod = 0;

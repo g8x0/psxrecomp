@@ -666,6 +666,9 @@ struct RuntimeConfig {
     // integer_scaling: size the picture in whole steps of the guest frame, so
     // every guest pixel covers the same number of screen pixels.
     bool                  video_integer_scaling = false;
+    // smooth_motion: pictures between the game's own, for titles that name
+    // their packets (mod_plugins.h). 0 "off" (default), 1 "60", 2 "display".
+    int                   video_smooth_motion = 0;
     // texture_lod: "off" (default) or "mipmap" — mip-level emulation for
     // minified 3D world textures (CLUT pages have no GL mip chain; the
     // footprint is box-averaged inside the primitive's UV bounds).

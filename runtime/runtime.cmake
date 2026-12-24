@@ -452,6 +452,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/frame_pacing.c
     ${PSXRECOMP_ROOT}/runtime/src/presentation_scene.c
     ${PSXRECOMP_ROOT}/runtime/src/presentation_draw.c
+    ${PSXRECOMP_ROOT}/runtime/src/presentation_list.c
     ${PSXRECOMP_ROOT}/runtime/src/render_pass.c
     ${PSXRECOMP_ROOT}/runtime/src/render_pass_plan.c
     ${PSXRECOMP_ROOT}/runtime/src/render_pass_frame.c

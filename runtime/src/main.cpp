@@ -105,6 +105,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "gpu_sw_renderer.h"
 #include "gpu_render.h"
 #include "gpu_hd_textures.h"
+#include "presentation_list.h"
 #include "gpu_gl_renderer.h"
 #include "presentation_gpu.h"
 #include "render_pass.h"
@@ -1213,6 +1214,7 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
     psx_local_mouse_reset();
     mod_runtime_on_savestate_loaded();
     dynres_note_savestate_loaded();
+    psx_draw_list_reset();
 #ifndef PSX_NO_DEBUG_TOOLS
     debug_server_note_savestate_loaded();
 #endif
@@ -1407,6 +1409,7 @@ static int           g_video_fmv_chroma = 0;   /* [video] fmv_chroma_smoothing /
 static int           g_video_integer_scaling = 0;   /* [video] integer_scaling / PSX_INTEGER_SCALING */
 /* [video] texture_lod / anisotropic_filtering; PSX_TEXTURE_LOD / PSX_ANISO. */
 static int           g_video_texture_lod = 0, g_video_aniso = 1;
+static int           g_video_smooth_motion = PSX_SMOOTH_MOTION_OFF;   /* [video] smooth_motion / PSX_SMOOTH_MOTION */
 static int           g_video_accurate_blending = 1;   /* [video] accurate_blending / PSX_ACCURATE_BLENDING */
 static int           g_video_dithering = 1;   /* [video] dithering / PSX_DITHERING */
 /* [video] upscaler / fsr_sharpness (PSX_UPSCALER=off|fsr1 and
@@ -12253,6 +12256,16 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         if (g_gl_active)
             gl_renderer_set_interpolation_suspended(
                 fmv_frame || mdec_recently_active(2));
+        /* Smooth motion: before this VBlank's present, so a list drawn since
+         * the last one can already be used by it. */
+        const bool draw_list_motion = psx_draw_list_mode() == PSX_SMOOTH_MOTION_DISPLAY &&
+            psx_mod_draw_interpolation_active() && !di.depth24 && !mdec_recently_active(2);
+        psx_draw_list_vblank(
+            (manual_turbo_active || turbo_load_paced || di.depth24 || mdec_recently_active(2) ||
+             psx_netplay_active() || psx_selfcheck_resim_active() ? PSX_DRAW_LIST_SUSPEND : 0u) |
+            (gpu_hd_textures_replacements_enabled() || gl_renderer_get_pgxp_depth()
+                 ? PSX_DRAW_LIST_UNSUPPORTED : 0u) |
+            (gl_renderer_accurate_blending() ? PSX_DRAW_LIST_ACCURATE : 0u));
         const bool game_view =
             netplay_game_local_view(di, &gv_x, &gv_y, &gv_w, &gv_h);
         const int local_viewport_slot =
@@ -12379,7 +12392,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                  * that rounding difference must not create rare extra slots. */
                 if ((display_rate || psx_presentation_gpu_display_rate_requested()) &&
                     g_render_thread && g_present_thread && !manual_turbo_active &&
-                    !turbo_load_paced && !fmv_frame && !psx_netplay_active() &&
+                    !turbo_load_paced && (!fmv_frame || draw_list_motion) && !psx_netplay_active() &&
                     !psx_selfcheck_resim_active() && present_should_wall_pace() &&
                     g_frame_period_ms > 0.0 && std::isfinite(presentation_hz) &&
                     presentation_hz > 1000.0 / g_frame_period_ms + 0.5) {
@@ -21241,6 +21254,7 @@ int main(int argc, char** argv) {
             g_video_integer_scaling = gc.runtime.video_integer_scaling ? 1 : 0;
             g_video_texture_lod = gc.runtime.video_texture_lod;
             g_video_aniso = gc.runtime.video_anisotropic_filtering;
+            g_video_smooth_motion = gc.runtime.video_smooth_motion;
             g_video_accurate_blending = gc.runtime.video_accurate_blending ? 1 : 0;
             g_video_dithering = gc.runtime.video_dithering;
             g_video_pgxp_color_correction = gc.runtime.video_pgxp_color_correction ? 1 : 0;
@@ -23814,6 +23828,10 @@ session_reboot:
     if (const char* e = std::getenv("PSX_TEXTURE_LOD")) g_video_texture_lod = std::atoi(e);
     if (const char* e = std::getenv("PSX_ANISO")) g_video_aniso = std::atoi(e);
     gl_renderer_set_texture_lod(g_video_texture_lod, g_video_aniso);
+    if (const char* e = std::getenv("PSX_SMOOTH_MOTION"))
+        g_video_smooth_motion = !std::strcmp(e, "60") ? PSX_SMOOTH_MOTION_60
+            : !std::strcmp(e, "display") ? PSX_SMOOTH_MOTION_DISPLAY : PSX_SMOOTH_MOTION_OFF;
+    psx_draw_list_set_mode(g_video_smooth_motion);
     if (const char* e = std::getenv("PSX_ACCURATE_BLENDING")) g_video_accurate_blending = (*e && *e != '0');
     gl_renderer_set_accurate_blending(g_video_accurate_blending);
     gl_renderer_set_dithering(g_video_dithering);

@@ -1,0 +1,287 @@
+/* Smooth motion from named draw lists (presentation_list.c) with a renderer
+ * that only notes what it is asked to draw: which primitives move, by how
+ * much, and when the native picture must stay. No GL context. */
+#include "presentation_list.h"
+#include "gpu.h"
+#include "gpu_render.h"
+#include "mod_plugins.h"
+#include "presentation_gpu.h"
+#include <assert.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+uint32_t g_psx_ram_size = 2u << 20;
+int g_ws_bd_stretch_on, g_ws_bd_stretch_pct, g_ws_bd_phase_mode = 1, g_ws_tex_edge_pct;
+int psx_ws_prim_in_backdrop(void) { return 0; }
+int gpu_ws_nw_flat_backdrop_enabled(void) { return 0; }
+int gpu_ws_background_requires_full_composite(void) { return 0; }
+int gpu_ws_local_split_source_width(void) { return 0; }
+
+static const GrDrawTap *draw;
+static const GpuCommandTap *cmd;
+static GrDrawState state;
+static int backend = GR_BACKEND_OPENGL, scale = 1;
+void gr_set_draw_tap(const GrDrawTap *t) { draw = t; }
+const GrDrawState *gr_draw_state(void) { return &state; }
+GrBackend gr_backend(void) { return (GrBackend)backend; }
+int gr_texture_filter(void) { return 0; }
+void gpu_set_command_tap(const GpuCommandTap *t) { cmd = t; }
+
+static PsxPresentationProvider provide;
+static PsxPresentationPrepareFn prepare;
+static PsxPresentationTriangle tris[64];
+static PsxPresentationMaterial mats[64];
+static uint32_t tri_count, mat_count;
+static uint64_t versions, outputs;
+static int live, title_provider, refuse;
+int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready, void *user) {
+    if (refuse) return 0;
+    ++live;
+    ready(user, ++versions);
+    return 1;
+}
+void psx_presentation_gpu_release(uint64_t v) { assert(v && live > 0); --live; }
+int psx_presentation_gpu_render(const PsxPresentationTriangle *t, uint32_t n,
+                                const PsxPresentationMaterial *m, uint32_t k) {
+    assert(n <= 64 && k <= 64);
+    memcpy(tris, t, n * sizeof *t); memcpy(mats, m, k * sizeof *m);
+    tri_count = n; mat_count = k; ++outputs;
+    return 1;
+}
+uint64_t psx_presentation_gpu_output_version(void) { return outputs; }
+int psx_presentation_gpu_output_scale(void) { return scale; }
+int psx_presentation_gpu_has_provider(void) { return title_provider; }
+void psx_presentation_gpu_set_provider(PsxPresentationProvider p, void *user) { (void)user; provide = p; }
+void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn p) { prepare = p; }
+void psx_presentation_gpu_set_native_display_rate(int on) { (void)on; }
+void psx_presentation_gpu_set_wide_display_rate(int on) { (void)on; }
+void psx_presentation_gpu_set_wide_replace(int on) { (void)on; }
+void psx_presentation_gpu_acquire(void) {}
+int psx_presentation_gpu_write_png(const char *p, int x, int y, int w, int h) {
+    (void)p; return x == 0 && w == 320 && h == 240 && (y == 0 || y == 240);
+}
+
+/* A game that flips between y 0 and 240 every second VBlank and sends the next
+ * picture's list right after the flip. */
+enum { OT = 0x80010000 };
+static int buffer;                          /* being shown */
+static int shown_once;
+static int present(void) {
+    int crop[4];
+    const int repeated = shown_once;
+    shown_once = 1;
+    const int drawn = provide(NULL, 0, buffer * 240, 320, 240, repeated, crop);
+    if (drawn) assert(crop[0] == 0 && crop[1] == buffer * 240 && crop[2] == 320 && crop[3] == 240);
+    return drawn;
+}
+static int vblank(uint32_t flags) { psx_draw_list_vblank(flags); return provide ? present() : 0; }
+static void flip(void) { buffer ^= 1; shown_once = 0; cmd->flip(0, buffer * 240, 320, 240); }
+static int back_y(void) { return (buffer ^ 1) * 240; }
+static void begin_list(void) {
+    memset(&state, 0, sizeof state);
+    state.area[1] = back_y(); state.area[2] = 319; state.area[3] = back_y() + 239;
+    cmd->list(1);
+    cmd->command(UINT32_MAX, 0x02);
+    draw->fill(&state, 0, back_y(), 320, 240, 0x1F);
+}
+static void sprite(uint32_t address, int x, int y, uint32_t color) {
+    cmd->command(address, 0x60);
+    draw->rect(&state, x, y + back_y(), 8, 8, NULL, color, 0, 0, 0);
+}
+/* Left edge of triangle pair n of the last picture (pair 0 is the clear). */
+static float left(int n) {
+    const PsxPresentationTriangle *t = &tris[n * 2];
+    const PsxPresentationMaterial *m = &mats[t->resource];
+    return (float)t->vertices[0].x + (m->flags & PSX_PRESENTATION_PLACED ? (float)m->place_x : 0);
+}
+static float top(int n) { return (float)(tris[n * 2].vertices[0].y - buffer * 240); }
+
+static void picture(int x, uint32_t flags) {
+    begin_list();
+    psx_mod_draw_owner_range(OT, OT + 16, 7, flags);
+    sprite(OT + 4, x, 50, 0x102030u);       /* named */
+    sprite(OT + 64, x, 90, 0x102030u);      /* never named */
+    cmd->list(0);
+}
+
+static void start(void) {
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
+    psx_mod_draw_interpolation_config(0, 0, 0);
+    psx_draw_list_vblank(0);
+    assert(cmd && draw && provide);
+    flip(); flip();                         /* which buffers there are */
+}
+static void stop(void) {
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_OFF);
+    psx_draw_list_vblank(0);
+    assert(!cmd && !draw && !provide && !prepare && live == 0);
+}
+
+int main(void) {
+    char json[2048];
+    /* Off, or a title that never asked: nothing is installed. */
+    psx_draw_list_vblank(0);
+    assert(!cmd && !draw && !provide);
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
+    psx_draw_list_vblank(0);
+    assert(!cmd && !draw && !provide);
+
+    start();
+    picture(10, 0); assert(!vblank(0));     /* no pair yet */
+    assert(!vblank(0));
+    flip(); picture(20, 0);
+    assert(!vblank(0));                     /* the picture at 10, as drawn */
+    assert(vblank(0));                      /* half way to 20 */
+    assert(tri_count == 6 && left(1) == 15.0f && top(1) == 50.0f);
+    assert(left(2) == 20.0f && top(2) == 90.0f);      /* unnamed: as in the newer list */
+    assert(psx_draw_list_stats_json(json, sizeof json));
+    assert(strstr(json, "\"blended\":1,\"no_partner\":0,\"jumped\":0,\"held\":0,\"unnamed\":2"));
+    /* The end points by hand. */
+    assert(psx_draw_list_write_png("x", 0.0) && left(1) == 10.0f);
+    assert(psx_draw_list_write_png("x", 1.0) && left(1) == 20.0f);
+    assert(!psx_draw_list_write_png("x", 1.5));
+    /* The older one's picture is asked once more than expected: never back. */
+    assert(vblank(0) && left(1) == 15.0f);
+    /* That one took three VBlanks, so the next is expected to. */
+    flip(); picture(26, 0);
+    assert(!vblank(0) && vblank(0) && left(1) == 22.0f);
+    flip(); picture(20, 0); (void)vblank(0); (void)vblank(0);
+    /* At 1x a sprite lands on whole pixels; at 4x on quarters. */
+    flip(); picture(21, 0);
+    assert(!vblank(0) && vblank(0) && left(1) == 21.0f);
+    scale = 4;
+    flip(); picture(20, 0);
+    assert(!vblank(0) && vblank(0) && left(1) == 20.5f);
+    scale = 1;
+
+    /* HOLD and CUT stay as in the newer list, so does a jump. Without any
+     * blended primitive the native picture stays. */
+    flip(); picture(30, PSX_MOD_DRAW_HOLD);
+    assert(!vblank(0) && !vblank(0));
+    flip(); picture(40, PSX_MOD_DRAW_CUT);
+    assert(!vblank(0) && !vblank(0));
+    flip(); picture(200, 0);
+    assert(!vblank(0) && !vblank(0));
+    assert(psx_draw_list_stats_json(json, sizeof json) && strstr(json, "\"jumped\":1"));
+    flip(); picture(210, 0);
+    assert(!vblank(0) && vblank(0) && left(1) == 205.0f);
+
+    /* Another owner at the same place in memory is not a partner. */
+    flip(); begin_list();
+    psx_mod_draw_owner_range(OT, OT + 16, 8, 0);
+    sprite(OT + 4, 212, 50, 0);
+    cmd->list(0);
+    assert(!vblank(0) && !vblank(0));
+    assert(psx_draw_list_stats_json(json, sizeof json) && strstr(json, "\"no_partner\":1"));
+
+    /* The same owner in other memory is: only its place in the range counts. */
+    flip(); begin_list();
+    psx_mod_draw_owner_range(OT + 0x400, OT + 0x410, 8, 0);
+    sprite(OT + 0x404, 222, 50, 0);
+    cmd->list(0);
+    assert(!vblank(0) && vblank(0) && left(1) == 217.0f);
+
+    /* A cut: called with the list sent, it is for the next one; called with
+     * the list still to come, for that one (and, harmlessly, the one after). */
+    flip(); picture(10, 0); assert(!vblank(0) && !vblank(0));
+    psx_mod_draw_interpolation_cut();
+    flip(); picture(20, 0); assert(!vblank(0) && !vblank(0));
+    flip(); picture(30, 0); assert(!vblank(0) && vblank(0) && left(1) == 25.0f);
+    flip(); psx_mod_draw_interpolation_cut();
+    picture(40, 0); assert(!vblank(0) && !vblank(0));
+    flip(); picture(50, 0); assert(!vblank(0) && !vblank(0));
+    flip(); picture(60, 0); assert(!vblank(0) && vblank(0) && left(1) == 55.0f);
+
+    /* Fast-forward and loaded states start over. */
+    flip(); picture(70, 0); assert(!vblank(PSX_DRAW_LIST_SUSPEND));
+    assert(!cmd && !draw);
+    psx_draw_list_vblank(0);
+    flip(); flip();
+    picture(10, 0); assert(!vblank(0) && !vblank(0));
+    psx_draw_list_reset();
+    psx_draw_list_vblank(0);
+    flip(); flip();
+    picture(14, 0); assert(!vblank(0) && !vblank(0));
+    flip(); picture(20, 0); assert(!vblank(0) && vblank(0) && left(1) == 17.0f);
+
+    /* A list still being drawn at the VBlank is not used half finished, and
+     * drawing after the hand-over takes the picture back. */
+    flip(); begin_list();
+    psx_mod_draw_owner_range(OT, OT + 16, 7, 0);
+    sprite(OT + 4, 26, 50, 0);
+    assert(!vblank(0) && !vblank(0));
+    cmd->list(0);
+    flip(); picture(30, 0);
+    assert(!vblank(0));
+    sprite(OT + 4, 30, 100, 0);
+    assert(!vblank(0));
+
+    /* Textures: an upload over what this frame has read keeps the older texels. */
+    for (int i = 0; i < 2; ++i) {
+        const int uv[4] = { 0, 0, 8, 8 };
+        flip(); begin_list();
+        psx_mod_draw_owner_range(OT, OT + 32, 9, 0);
+        cmd->command(OT + 4, 0x64);
+        draw->rect(&state, 10 + i * 10, back_y(), 8, 8, uv, 0x808080u, 640, 0, 10);
+        draw->vram(640, 0, 16, 16, 0); draw->vram(640, 0, 16, 16, 1);
+        cmd->command(OT + 16, 0x64);
+        draw->rect(&state, 40, back_y() + 20, 8, 8, uv, 0x808080u, 640, 0, 10);
+        cmd->list(0);
+        assert(!vblank(0));
+        if (i) assert(vblank(0)); else (void)vblank(0);
+    }
+    assert(left(1) == 15.0f && mat_count == 3);
+    assert(mats[1].texture_version && mats[2].texture_version &&
+           mats[1].texture_version != mats[2].texture_version);
+
+    /* A draw into the picture on screen: the list is not all of it. */
+    flip(); begin_list();
+    state.area[1] = buffer * 240; state.area[3] = buffer * 240 + 239;
+    cmd->command(OT + 4, 0x60);
+    draw->rect(&state, 10, buffer * 240, 8, 8, NULL, 0, 0, 0, 0);
+    cmd->list(0);
+    assert(!vblank(0) && !vblank(0));
+    assert(psx_draw_list_stats_json(json, sizeof json) && strstr(json, "\"drew_on_shown_picture\":1"));
+    /* A renderer with no snapshot to spare: native, and nothing leaks. */
+    refuse = 1;
+    flip(); picture(10, 0); assert(!vblank(0) && !vblank(0));
+    refuse = 0;
+    stop();
+
+    /* Late submission: the list goes out just before the flip. */
+    start();
+    psx_mod_draw_interpolation_config(0, 0, PSX_MOD_DRAW_INTERPOLATION_LATE);
+    picture(10, 0); flip(); (void)vblank(0); (void)vblank(0);
+    picture(20, 0); flip();
+    assert(vblank(0) && left(1) == 15.0f);  /* on its way to 20 */
+    assert(!vblank(0));                     /* there: the native picture */
+    picture(40, 0); flip();
+    assert(vblank(0) && left(1) == 30.0f);
+    stop();
+
+    /* Display rate: places between the native ones. */
+    start();
+    psx_mod_draw_interpolation_config(0, 0, 0);
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_DISPLAY);
+    scale = 8;
+    assert(prepare);
+    picture(10, 0); (void)vblank(0); (void)vblank(0);
+    flip();
+    assert(!vblank(0));
+    assert(prepare(NULL, 0.75) == PSX_PRESENTATION_NOT_READY);
+    picture(20, 0);
+    assert(!vblank(0) || left(1) == 15.0f);
+    assert(prepare(NULL, 0.75) && left(1) > 15.0f && left(1) < 20.0f);
+    stop();
+
+    /* The title draws its own in-between pictures: keep out of the way. */
+    title_provider = 1;
+    psx_draw_list_set_mode(PSX_SMOOTH_MOTION_60);
+    psx_draw_list_vblank(0);
+    assert(!cmd && !draw && !provide);
+    title_provider = 0; backend = GR_BACKEND_VULKAN;
+    psx_draw_list_vblank(0);
+    assert(!cmd && !draw && !provide);
+    return 0;
+}
