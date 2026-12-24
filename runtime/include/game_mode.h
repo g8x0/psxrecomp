@@ -23,6 +23,11 @@ typedef struct PsxGameModeEnv {
  * SteamDeck identifies hardware and also exists in Desktop Mode. */
 int psx_game_mode_detect(const PsxGameModeEnv *env, const char **why);
 
+/* 1 when an external launcher asks for fullscreen for this run:
+ * RECOMPLAUNCHER_MODE is "bigpicture" (its controller mode) and the player's
+ * own Fullscreen setting is off. The launcher's other modes ask for nothing. */
+int psx_launcher_mode_fullscreen(const char *recomplauncher_mode, int fullscreen);
+
 #ifdef __cplusplus
 }
 #endif

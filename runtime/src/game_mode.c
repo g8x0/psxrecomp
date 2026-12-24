@@ -5,6 +5,10 @@
 
 static int on(const char *s) { return s && s[0] && strcmp(s, "0") != 0; }
 
+int psx_launcher_mode_fullscreen(const char *mode, int fullscreen) {
+    return mode && strcmp(mode, "bigpicture") == 0 && fullscreen == 0;
+}
+
 int psx_game_mode_detect(const PsxGameModeEnv *e, const char **why) {
     const char *dummy;
     if (!why) why = &dummy;

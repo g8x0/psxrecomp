@@ -33,6 +33,11 @@ int main(void) {
     e.cli_game_mode = 1; e.psx_game_mode = "0";
     ok(psx_game_mode_detect(&e, &why) && !strcmp(why, "--game-mode"), "--game-mode wins");
     ok(!psx_game_mode_detect(NULL, &why), "NULL env is safe");
+    ok(psx_launcher_mode_fullscreen("bigpicture", 0), "Big Picture: fullscreen for the run");
+    ok(!psx_launcher_mode_fullscreen("bigpicture", 1) && !psx_launcher_mode_fullscreen("bigpicture", 2),
+       "Big Picture keeps the player's own fullscreen choice");
+    ok(!psx_launcher_mode_fullscreen("desktop", 0) && !psx_launcher_mode_fullscreen("", 0) &&
+       !psx_launcher_mode_fullscreen(NULL, 0), "any other launcher mode: as set by the player");
     printf("%s\n", fails ? "FAILED" : "passed");
     return fails ? 1 : 0;
 }

@@ -30,5 +30,17 @@ When it is on:
   shortcut's launch options to reach the settings.
 - `--headless` and `--hidden-window` runs are never affected.
 
+## Started from a launcher's Big Picture mode
+
+RecompLauncher sets `RECOMPLAUNCHER_MODE=bigpicture` when Play was pressed in
+its controller mode. The game then opens borderless fullscreen for that run if
+the player's Fullscreen setting is off. An exclusive or borderless choice is
+kept. Nothing else changes, and any other value is ignored.
+
+The setting itself is not changed, here or in Game Mode. Picking a mode in the
+in-game menu is the player's choice and is saved as usual.
+
+## Log
+
 The runtime logs the decision, for example
 `psxrecomp: game mode (gamescope session): fullscreen, no launcher`.
