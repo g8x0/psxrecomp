@@ -1,5 +1,6 @@
 """Relative paths persisted in settings.toml and the bios.cfg / disc.cfg
-sidecars resolve from the executable directory, not the working directory.
+sidecars resolve from the player's folder (the executable's, unless the run has
+a data folder), not the working directory.
 
 Compiles the real adapters and sidecar writer/reader from main.cpp, plus
 relative_to_folder from config_loader.cpp, into a probe and runs it from an
@@ -13,13 +14,13 @@ import shutil
 import subprocess
 import tempfile
 
-# Every place main.cpp reads a persisted path must anchor it on the exe
-# directory. Each line below must appear in main.cpp exactly as written.
+# Every place main.cpp reads a persisted path must anchor it on the player's
+# folder. Each line below must appear in main.cpp exactly as written.
 CALL_SITES = [
-    'resolved_disc = resolve_persisted_disc_path(us.disc_path, exe_dir_from_argv(argv[0]))',
-    'cached = resolve_persisted_disc_path(cached, exe_dir_from_argv(argv0))',
-    ': anchor_on_exe_dir(argv0, std::filesystem::path(line));',
-    'settings_bios_storage = anchor_on_exe_dir(argv[0], us.bios_path).string();',
+    'resolved_disc = resolve_persisted_disc_path(us.disc_path, player_dir_from_argv(argv[0]))',
+    'cached = resolve_persisted_disc_path(cached, player_dir_from_argv(argv0))',
+    ': anchor_on_player_dir(argv0, std::filesystem::path(line));',
+    'settings_bios_storage = anchor_on_player_dir(argv[0], us.bios_path).string();',
     'memcard_dir   = anchor_card_path(argv[0], us.memcard_dir);',
     'memcard1_path = anchor_card_path(argv[0], us.memcard1_path);',
     'memcard2_path = anchor_card_path(argv[0], us.memcard2_path);',
@@ -43,7 +44,7 @@ def main():
         assert site in text, 'main.cpp no longer anchors: ' + site
     adapters = []
     for name in ('normalize_disc_path_for_launch', 'resolve_persisted_disc_path',
-                 'anchor_on_exe_dir', 'anchor_card_path'):
+                 'anchor_on_player_dir', 'anchor_card_path'):
         start = text.index('static std::filesystem::path ' + name + '(')
         adapters.append(text[start:text.index('\n}\n', start) + 2])
     # --memcard-dir is for one run: every save of the launcher's result puts
@@ -71,7 +72,7 @@ def main():
         (product / relative).write_bytes(b'authored placeholder')
         (cwd / relative).write_bytes(b'wrong cwd decoy')
         source = base / 'probe.cpp'
-        # The probe's exe_dir_from_argv() stands in for the real one: the
+        # The probe's player_dir_from_argv() stands in for the real one: the
         # "argv0" it receives is the product directory itself.
         source.write_text('''#include <filesystem>
 #include <fstream>
@@ -89,11 +90,11 @@ struct UserSettings {
 };
 ''' + relative_adapter + '''
 }
-static std::filesystem::path exe_dir_from_argv(const char* dir) {
+static std::filesystem::path player_dir_from_argv(const char* dir) {
     return std::filesystem::path(dir);
 }
 static std::filesystem::path sidecar_cfg_path(const char* dir, const char* filename) {
-    return exe_dir_from_argv(dir) / filename;
+    return player_dir_from_argv(dir) / filename;
 }
 ''' + '\n'.join(adapters) + '''
 int main(int argc, char** argv) {
@@ -102,7 +103,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path path = argv[2];
     std::filesystem::path resolved =
         mode == "persisted" ? resolve_persisted_disc_path(path, argv[3])
-      : mode == "anchor"    ? anchor_on_exe_dir(argv[3], path)
+      : mode == "anchor"    ? anchor_on_player_dir(argv[3], path)
       : mode == "card"      ? anchor_card_path(argv[3], path)
       :                       normalize_disc_path_for_launch(path);
     if (mode == "override") {

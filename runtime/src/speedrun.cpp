@@ -52,7 +52,8 @@ void speedrun_begin() {
 
 const std::filesystem::path& speedrun_directory() {
     if (!folder.empty()) return folder;
-    auto root = psx_playtest_diagnostic_application_directory() / "saves" / "diagnostics";
+    auto root = psx_playtest_diagnostic_directory(
+        psx_playtest_diagnostic_application_directory(), true);
     std::filesystem::create_directories(root);
     std::time_t now = std::time(nullptr);
     std::tm utc{};

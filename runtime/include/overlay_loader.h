@@ -78,6 +78,11 @@ const struct OverlayCallbacks *overlay_loader_callbacks(void);
  * arch-abi segment. Also keyed into the BIOS module cache. */
 const char *overlay_loader_arch_abi(void);
 
+/* Optional, before overlay_loader_init(): an existing folder for the files the
+ * loader itself writes (sweep markers, data shards), when cache_dir is the
+ * program folder's and must only be read. NULL or "": cache_dir, as usual. */
+void overlay_loader_set_write_dir(const char *dir);
+
 void overlay_loader_init(const char *cache_dir, const char *game_id,
                          uint32_t config_hash);
 

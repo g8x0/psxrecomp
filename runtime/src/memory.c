@@ -10,6 +10,7 @@
 
 #include "cpu_state.h"
 #include "psx_diagnostics_policy.h"
+#include "host_report_path.h"
 #include "cdrom.h"
 #include "crash_trace.h"
 #include "dma.h"
@@ -1555,7 +1556,8 @@ static void mmio_fatal(uint32_t vaddr, uint32_t phys, const char* op) {
     snprintf(reason, sizeof(reason), "MMIO %s @ 0x%08X (phys 0x%08X)", op, vaddr, phys);
     fprintf(stderr, "%s\n", reason);
     fflush(stderr);
-    FILE* cf = fopen("psx_crash.txt", "w");
+    char path[1100];
+    FILE* cf = fopen(psx_host_report_path("psx_crash.txt", path, sizeof path), "w");
     if (cf) { fprintf(cf, "%s\n", reason); fclose(cf); }
     psx_fatal_halt(reason);
 }
@@ -1566,7 +1568,8 @@ static void mmio_unimplemented(uint32_t addr, const char* op) {
     fprintf(stderr, "%s\n", reason);
     fflush(stderr);
     /* Also write to a crash file for capture when stderr is lost. */
-    FILE* cf = fopen("psx_crash.txt", "w");
+    char path[1100];
+    FILE* cf = fopen(psx_host_report_path("psx_crash.txt", path, sizeof path), "w");
     if (cf) { fprintf(cf, "%s\n", reason); fclose(cf); }
     psx_fatal_halt(reason);
 }

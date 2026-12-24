@@ -2,6 +2,7 @@
 /* Optional shipped-backend catalog. No catalog means no behavior change.
  * A profile switch is a process handoff, never a live code/config transplant. */
 #include "disc_identity.h"
+#include "host_data_dir.h"
 #include "disc_path.h"
 #include "psx_sha256_file.h"
 #include <toml.hpp>
@@ -84,9 +85,15 @@ inline const Profile* identify(const fs::path& picked, bool require_backend = tr
     }
     return nullptr;
 }
+/* The remembered choice is the player's: in the run's data folder if it has one. */
+inline fs::path selection_folder() {
+    const auto data=psx_host_data_dir();
+    return data.empty() ? root : data;
+}
 inline void remember(const Profile& profile,const std::string& disc) {
     toml::value state{{"profile",profile.id},{"disc",disc}};
-    auto temp=root/("europe-selection-"+std::to_string(
+    const auto folder=selection_folder();
+    auto temp=folder/("europe-selection-"+std::to_string(
 #if defined(_WIN32)
         GetCurrentProcessId()
 #else
@@ -97,10 +104,10 @@ inline void remember(const Profile& profile,const std::string& disc) {
      * filename at a space would silently change the remembered disc path. */
     {std::ofstream out(temp,std::ios::binary);out<<toml::format(state,(std::numeric_limits<std::size_t>::max)());out.flush();if(!out)throw std::runtime_error("Cannot save regional selection");}
 #if defined(_WIN32)
-    if(!MoveFileExW(temp.c_str(),(root/"europe-selection.toml").c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+    if(!MoveFileExW(temp.c_str(),(folder/"europe-selection.toml").c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
         throw std::runtime_error("Cannot commit regional selection");
 #else
-    fs::rename(temp,root/"europe-selection.toml");
+    fs::rename(temp,folder/"europe-selection.toml");
 #endif
 }
 inline int spawn(const Profile& target,const std::string& disc) {
@@ -157,9 +164,9 @@ inline int startup(int argc,char** argv) {
             else if(arg=="--game" && i+1<argc)++i;
             else launch_flags.push_back(arg);
         }
-        if(disc.empty() && fs::exists(root/"europe-selection.toml")) {
+        if(disc.empty() && fs::exists(selection_folder()/"europe-selection.toml")) {
             try {
-                const auto state=toml::parse((root/"europe-selection.toml").string());
+                const auto state=toml::parse((selection_folder()/"europe-selection.toml").string());
                 disc=toml::find<std::string>(state,"disc");
             } catch(...) {std::fprintf(stderr,"Ignoring unreadable European selection record\n");}
         }

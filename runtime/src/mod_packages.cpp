@@ -1885,10 +1885,16 @@ ModPackageManager::ModPackageManager(fs::path mods_root) : root_(std::move(mods_
 
 void ModPackageManager::set_root(fs::path mods_root) {
     root_ = std::move(mods_root);
+    shipped_root_.clear();
     packages_.clear();
     selections_.clear();
     sources_.clear();
     generated_resource_defaults_.clear();
+}
+
+void ModPackageManager::set_shipped_root(fs::path mods_root) {
+    if (mods_root == root_) mods_root.clear();
+    shipped_root_ = std::move(mods_root);
 }
 
 bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
@@ -3104,6 +3110,10 @@ bool ModPackageManager::scan(std::string* error) {
      * version deliberately shadows the build-staged one, and records that it
      * did so, rather than the two racing on directory-iteration order. */
     if (!scan_root(bundled_root(), ModPackageOrigin::Bundled, error)) return false;
+    /* A package unpacked by hand into a separate program folder is part of
+     * that folder, not the player's to remove from here. */
+    if (!shipped_root_.empty() &&
+        !scan_root(shipped_root_ / "installed", ModPackageOrigin::Bundled, error)) return false;
     if (!scan_root(installed_root(), ModPackageOrigin::Installed, error)) return false;
 #endif
     return true;
@@ -3906,7 +3916,7 @@ bool ModPackageManager::prepare_resources(const std::string& game_id,
                     throw std::runtime_error(package->name + ": media preparer is not installed");
                 if (progress && !progress(-1.0f,"Preparing " + feature.name))
                     throw std::runtime_error("Preparation canceled.");
-                ModPrepareContext context{*package, feature.id, disc_path, cache_root, root_.parent_path(), {}, progress};
+                ModPrepareContext context{*package, feature.id, disc_path, cache_root, shipped_root().parent_path(), {}, progress};
                 for (const auto& r : package->resources) if (r.feature_id == feature.id && r.input_only &&
                         conditions_match(*package, effective[id], feature.id, r.when)) {
                     auto path = feature_resource_path(id, feature.id, r.id);

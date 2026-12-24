@@ -10,13 +10,17 @@
 #include <system_error>
 
 /* Opt-in data folder for one run, named by whoever starts the game: a script,
- * a package or an external launcher. RECOMP_DATA_DIR is the variable;
- * RECOMPLAUNCHER_DATA, which one launcher already sets, is accepted after it.
+ * a package or an external launcher. --data-dir names it on the command line.
+ * RECOMP_DATA_DIR is the variable; RECOMPLAUNCHER_DATA, which one launcher
+ * already sets, is accepted after it.
  *
- * A folder is used only when it is absolute, already exists and can be
- * written. With neither variable usable every caller keeps its usual places,
- * so a stale or mistyped value never costs a player their files. Nothing is
- * moved between the two. */
+ * Everything the runtime writes for a player goes there: settings, saves, key
+ * binds, mods, caches, reports. Shipped files stay in the program folder. With
+ * none of the three every caller keeps its usual places. Nothing is moved
+ * between the two (docs/DATA_FOLDER.md).
+ *
+ * main() settles the choice once (psx_host_data_dir_settle). After that a
+ * folder is used only when it is absolute, exists and can be written. */
 
 /* 1 when a file can be created in `folder`. Remembered per folder, so one run
  * does not change its mind half way. */
@@ -56,6 +60,64 @@ inline std::filesystem::path psx_host_data_dir() {
         if (psx_host_data_dir_usable(folder)) return folder;
     }
     return {};
+}
+
+/* Name `folder` in RECOMP_DATA_DIR for this process and the ones it starts;
+ * an empty path removes the variable. */
+inline void psx_host_data_dir_export(const std::filesystem::path& folder) {
+#if defined(_WIN32)
+    _wputenv_s(L"RECOMP_DATA_DIR", folder.c_str());
+#else
+    if (folder.empty()) unsetenv("RECOMP_DATA_DIR");
+    else setenv("RECOMP_DATA_DIR", folder.c_str(), 1);
+#endif
+}
+
+/* Choose the data folder for this run, before the first player file is read.
+ * `asked` is the absolute --data-dir path, empty when the option is not given;
+ * then the variables decide. A missing folder is made. On return
+ * RECOMP_DATA_DIR names the folder in use, or is unset when there is none:
+ * child processes and the C code (host_report_path.h) read it there.
+ *
+ * False: the folder asked for by option cannot be used. The caller must stop,
+ * since the usual places are not where the player's files were asked to go.
+ * A variable that cannot be used is passed over instead and named in
+ * `skipped`: it may be left over from another program. */
+inline bool psx_host_data_dir_settle(std::filesystem::path asked,
+                                     std::filesystem::path* skipped = nullptr) {
+    const auto tidy = [](std::filesystem::path folder) {
+        folder = folder.lexically_normal();
+        /* "data/" and "data" are one folder; keep "/" and "C:\\". */
+        if (!folder.has_filename() && folder != folder.root_path()) folder = folder.parent_path();
+        return folder;
+    };
+    const auto prepare = [](const std::filesystem::path& folder) {
+        if (!folder.is_absolute()) return false;
+        std::error_code error;
+        if (!std::filesystem::is_directory(folder, error))
+            std::filesystem::create_directories(folder, error);
+        return psx_host_data_dir_usable(folder);
+    };
+    if (!asked.empty()) {
+        asked = tidy(asked);
+        if (!prepare(asked)) return false;
+        psx_host_data_dir_export(asked);
+        return true;
+    }
+#if defined(_WIN32)
+    const wchar_t* named[] = {_wgetenv(L"RECOMP_DATA_DIR"), _wgetenv(L"RECOMPLAUNCHER_DATA")};
+#else
+    const char* named[] = {std::getenv("RECOMP_DATA_DIR"), std::getenv("RECOMPLAUNCHER_DATA")};
+#endif
+    std::filesystem::path chosen;
+    for (const auto* value : named) {
+        if (!value || !*value) continue;
+        const auto folder = tidy(value);
+        if (prepare(folder)) { chosen = folder; break; }
+        if (skipped && skipped->empty()) *skipped = folder;
+    }
+    psx_host_data_dir_export(chosen);
+    return true;
 }
 
 /* Rebuildable files go in <data>/cache, apart from saves and settings. */

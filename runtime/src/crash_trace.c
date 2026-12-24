@@ -43,12 +43,17 @@
 #include "psx_bss.h"
 #include "crash_trace.h"
 #include "psx_segment_miss.h"
+#include "host_report_path.h"
 #include "start_refusal.h"
 #include "autocompile.h"   /* autocompile_degraded_reason — stamp a degraded
                             * (interpreter-only) run into its own report */
 
 /* Output path — overwritten per dump. */
-static const char *kReportPath = "psx_last_run_report.json";
+static const char *kReportName = "psx_last_run_report.json";
+static const char *report_path(void) {
+    static char path[1100];
+    return psx_host_report_path(kReportName, path, sizeof path);
+}
 
 /* Build identity, embedded into every report so a user-submitted crash can be
  * correlated to an exact build (issue #1 reports had no version field). The git
@@ -932,7 +937,7 @@ void psx_crash_trace_dump(const char *reason, void *seh_info) {
     {
         size_t safe_pos = pos;
         append_str(buf, sizeof(buf), &safe_pos, "  \"native_stack\": null\n}\n");
-        FILE *pf = fopen(kReportPath, "wb");
+        FILE *pf = fopen(report_path(), "wb");
         if (pf) { fwrite(buf, 1, safe_pos, pf); fclose(pf); }
 
         uintptr_t sp = 0;
@@ -1040,7 +1045,7 @@ void psx_crash_trace_dump(const char *reason, void *seh_info) {
     append_str(buf, sizeof(buf), &pos, "}\n");
 
     /* Write to file. Overwrite previous report. */
-    FILE *f = fopen(kReportPath, "wb");
+    FILE *f = fopen(report_path(), "wb");
     if (f) {
         fwrite(buf, 1, pos, f);
         fclose(f);

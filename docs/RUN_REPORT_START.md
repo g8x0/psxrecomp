@@ -39,6 +39,7 @@ report always loads as UTF-8 JSON.
 | `kind` | When |
 | --- | --- |
 | `config_unreadable` | `game.toml` cannot be read. |
+| `data_dir` | The folder given with `--data-dir` cannot be created or written ([DATA_FOLDER.md](DATA_FOLDER.md)). |
 | `memcard_dir` | The folder given with `--memcard-dir` cannot be created. |
 | `overlay_cache` | The cache of compiled game code cannot be set up. |
 | `no_disc` | No usable disc: the image does not open, or the picker was cancelled. |

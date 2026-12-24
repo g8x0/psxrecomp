@@ -34,6 +34,7 @@
 #include "gpu_vk_upload.h"
 #include "native_wide_split.h"
 #include "integer_fit.h"
+#include "host_report_path.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -883,6 +884,11 @@ static void create_driver_pipeline_cache(void) {
         snprintf(s_pipeline_cache_filename + prefix + 2 * i, 3, "%02x",
                  (unsigned)properties.pipelineCacheUUID[i]);
     const char *directory = getenv("PSX_VK_PIPELINE_CACHE_DIR");
+    char data_cache[1100];
+    if (!directory || !*directory) {   /* the run's data folder, when it has one */
+        const char *cache = psx_host_report_path("cache", data_cache, sizeof data_cache);
+        if (cache == data_cache) directory = cache;
+    }
     s_pipeline_cache_directory = directory && *directory
         ? SDL_strdup(directory) : SDL_GetPrefPath("retcomm", "psxrecomp");
 

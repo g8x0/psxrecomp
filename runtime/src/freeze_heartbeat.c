@@ -2,6 +2,7 @@
 
 #include "mdec.h"   /* mdec_recently_active: FMV parks the guest in BIOS MDEC code */
 #include "psx_memory.h"
+#include "host_report_path.h"
 #include "freeze_heartbeat.h"
 #include "video_telemetry.h"
 #include "freeze_dump_policy.h"
@@ -86,6 +87,9 @@ static int    s_sym_initialized = 0;
 
 #define HB_FILE        "psx_freeze_heartbeat.json"
 #define HB_INTERVAL_MS 100u
+
+/* Where the files below go: "" for the working folder, else "<data folder>/". */
+static char s_report_dir[1024];
 
 /* Wedge detection.
  *
@@ -567,12 +571,14 @@ static int freeze_dump_write(long long wall, uint64_t frame, uint64_t cyc,
         return 0;
 #endif
 
-    char path[128];
+    char name[128];
+    char path[sizeof(s_report_dir) + sizeof(name)];
     uint32_t sequence = s_dump_sequence++;
-    if (!freeze_dump_format_path(path, sizeof(path), s_backend, wall, sequence)) {
+    if (!freeze_dump_format_path(name, sizeof(name), s_backend, wall, sequence)) {
         freeze_dump_unlock();
         return 0;
     }
+    snprintf(path, sizeof(path), "%s%s", s_report_dir, name);
 
     FILE *f = fopen(path, "wb");
     if (!f) { freeze_dump_unlock(); return 0; }
@@ -1204,8 +1210,9 @@ static void heartbeat_write(void) {
     /* Atomic overwrite via .tmp + rename. Avoids a reader catching a
      * mid-write file and parsing partial JSON. Cheap on Windows
      * (MoveFileEx with REPLACE_EXISTING). */
-    char tmp_path[64];
-    snprintf(tmp_path, sizeof(tmp_path), HB_FILE ".tmp");
+    char tmp_path[sizeof(s_report_dir) + 64], hb_path[sizeof(s_report_dir) + 64];
+    snprintf(tmp_path, sizeof(tmp_path), "%s" HB_FILE ".tmp", s_report_dir);
+    snprintf(hb_path, sizeof(hb_path), "%s" HB_FILE, s_report_dir);
 
     FILE *f = fopen(tmp_path, "wb");
     if (!f) return;
@@ -1213,10 +1220,10 @@ static void heartbeat_write(void) {
     fclose(f);
 
 #ifdef _WIN32
-    MoveFileExA(tmp_path, HB_FILE,
+    MoveFileExA(tmp_path, hb_path,
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 #else
-    rename(tmp_path, HB_FILE);
+    rename(tmp_path, hb_path);
 #endif
 }
 
@@ -1246,6 +1253,8 @@ void freeze_heartbeat_start(const char *backend_label) {
     }
     /* Before the thread exists: it then never reads the environment. */
     hb_requested_dump_init();
+    if (psx_host_report_path("", s_report_dir, sizeof(s_report_dir)) != s_report_dir)
+        s_report_dir[0] = 0;
 #ifdef _WIN32
     /* Duplicate the main thread's pseudo-handle into a real handle so the
      * heartbeat thread can SuspendThread/GetThreadContext for stack capture

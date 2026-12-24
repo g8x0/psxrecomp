@@ -1,5 +1,6 @@
 /* Where caches and playtest recordings go, with and without an opt-in data folder. */
 #include "host_data_dir.h"
+#include "host_report_path.h"
 #include "playtest_diagnostic_paths.h"
 
 #include <chrono>
@@ -115,6 +116,54 @@ int main() {
     EXPECT(psx_playtest_diagnostic_directory(exe_folder, true), data / "diagnostics");
     EXPECT(psx_playtest_diagnostic_directory(exe_folder, false), exe_folder / "saves" / "diagnostics");
 #endif
+
+    // Settling the choice at startup. No option and no variable: as before.
+    char report[1100];
+    const auto in_use = [&]() { return psx_host_data_dir(); };
+    const auto check = [&](int line, bool ok, const char* what) {
+        if (!ok) { std::fprintf(stderr, "line %d: %s\n", line, what); ++failures; }
+    };
+    fs::path skipped;
+    set_data(nullptr);
+    set_neutral(nullptr);
+    check(__LINE__, psx_host_data_dir_settle({}, &skipped) && skipped.empty(), "nothing asked");
+    EXPECT(in_use(), fs::path());
+    EXPECT(psx_host_report_path("report.json", report, sizeof report), fs::path("report.json"));
+
+    // The launcher's variable: a missing folder is made, a trailing separator
+    // is dropped, and C code sees the folder too.
+    const fs::path fresh = temp / "fresh" / fs::u8path("d\xC3\xA9j\xC3\xA0");
+    set_data((fresh / "").c_str());
+    check(__LINE__, psx_host_data_dir_settle({}, &skipped) && skipped.empty(), "launcher variable");
+    EXPECT(in_use(), fresh);
+    check(__LINE__, fs::is_directory(fresh), "missing folder was not made");
+    if (psx_playtest_diagnostic_utf8(fresh) == fresh.string())  // no UTF-8 code page: C sees "?"
+        EXPECT(fs::path(psx_host_report_path("report.json", report, sizeof report)),
+               fresh / "report.json");
+    check(__LINE__, psx_host_report_path("report.json", report, 8) != report, "cut report path");
+
+    // The option wins over both variables and is exported for child processes.
+    const fs::path option = temp / "option";
+    set_neutral(other.c_str());
+    check(__LINE__, psx_host_data_dir_settle(option), "option");
+    EXPECT(in_use(), option);
+    // An option that cannot be used stops the start; nothing else is chosen.
+    check(__LINE__, !psx_host_data_dir_settle(file / "below a file"), "unusable option accepted");
+    check(__LINE__, !psx_host_data_dir_settle(fs::path("relative")), "relative option accepted");
+    check(__LINE__, !fs::exists("relative"), "relative option made a folder");
+
+    // Unusable variables are passed over, named, and leave no choice behind.
+    set_neutral(TEXT_("relative"));
+    check(__LINE__, psx_host_data_dir_settle({}, &skipped), "unusable variable");
+    EXPECT(skipped, fs::path("relative"));
+    EXPECT(in_use(), fresh);
+    set_neutral((file / "x").c_str());
+    set_data(nullptr);
+    skipped.clear();
+    check(__LINE__, psx_host_data_dir_settle({}, &skipped), "unusable variable alone");
+    EXPECT(skipped, file / "x");
+    EXPECT(in_use(), fs::path());
+    EXPECT(psx_host_report_path("report.json", report, sizeof report), fs::path("report.json"));
 
     set_data(nullptr);
     std::error_code error;

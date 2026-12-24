@@ -119,6 +119,47 @@ int main() {
               "streaming SHA-256 must match one-shot hashing");
     }
 
+    {   /* A data folder: shipped packages are read, the player's are owned. */
+        const fs::path shipped = root / "program/mods", own = root / "data/mods";
+        write_text(shipped / "bundled/ship.mod/1.0.0/manifest.toml", manifest("ship.mod", "1.0.0"));
+        write_text(shipped / "bundled/both.mod/1.0.0/manifest.toml", manifest("both.mod", "1.0.0"));
+        write_text(shipped / "installed/extra.mod/1.0.0/manifest.toml", manifest("extra.mod", "1.0.0"));
+        write_text(shipped / "state.toml", "not read = [");
+        write_text(own / "installed/both.mod/1.0.0/manifest.toml", manifest("both.mod", "1.0.0"));
+        write_text(own / "installed/mine.mod/1.0.0/manifest.toml", manifest("mine.mod", "1.0.0"));
+        const auto listing = [&] {
+            std::vector<std::string> found;
+            for (const auto& entry : fs::recursive_directory_iterator(shipped))
+                found.push_back(entry.path().generic_string());
+            std::sort(found.begin(), found.end());
+            return found;
+        };
+        const auto before = listing();
+        std::string error;
+        ModPackageManager mods(own);
+        mods.set_shipped_root(shipped);
+        check(mods.scan(&error) && mods.load_state(&error), "split mods folders must load");
+        check(mods.packages().size() == 4, "packages of both folders must be listed");
+        check(mods.packages().count("mine.mod") && mods.packages().at("both.mod").at("1.0.0").shadows_bundled &&
+              mods.packages().at("both.mod").at("1.0.0").root == own / "installed/both.mod/1.0.0",
+              "the player's copy must win over the shipped one");
+        check(mods.set_enabled("ship.mod", true, &error) && mods.save_state(&error),
+              "a shipped package must be selectable");
+        check(!mods.remove_version("extra.mod", "1.0.0", &error), "a program folder package is not removable");
+        check(mods.remove_version("mine.mod", "1.0.0", &error), "the player's package must be removable");
+        check(fs::exists(own / "state.toml") && listing() == before, "the program folder must stay untouched");
+        ModPackageManager again(own);
+        again.set_shipped_root(shipped);
+        check(again.scan(&error) && again.load_state(&error) &&
+              again.selections().at("ship.mod").enabled, "the choice must come back from the data folder");
+        /* The same folder twice is the ordinary single one. */
+        again.set_root(own);
+        again.set_shipped_root(own);
+        check(again.bundled_root() == own / "bundled", "one folder must stay one folder");
+        fs::remove_all(root / "program", ec);
+        fs::remove_all(root / "data", ec);
+    }
+
     write_text(root / "packages/base.mod/1.0.0/manifest.toml",
                manifest("base.mod", "1.0.0",
                    "\n[[option]]\n"
