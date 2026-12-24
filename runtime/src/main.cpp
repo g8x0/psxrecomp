@@ -1544,6 +1544,10 @@ static void apply_internal_resolution(int display_px_h) {
 static std::string   g_bezel_path;      /* mod-owned OpenGL margin artwork */
 static int           g_fullscreen     = 0;  /* tri-state: 0 windowed, 1 borderless (desktop)
                                               * fullscreen, 2 exclusive fullscreen */
+/* Fullscreen mode this run opens in instead (Game Mode, an external launcher's
+ * Big Picture mode), 0 = none. Not the player's choice, so it is never saved;
+ * it ends when the player picks a mode in a menu. */
+static int           g_fullscreen_run = 0;
 static int           g_video_screen   = 0;  /* 0=raw,1=crt,2=composite,3=trinitron (session) */
 static int           g_video_win_w    = 0;    /* 0 = fit the display; see clamp_window_aspect */
 static bool          g_audio_spu_hq   = false; /* SPU float-shadow, session (env overrides) */
@@ -13089,6 +13093,7 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
     psx_video_current(&cur);
     unsigned m = psx_host_video_live_changes(&cur, next);
     unsigned deferred = 0;
+    if (next->fullscreen != cur.fullscreen) g_fullscreen_run = 0;
     /* Netplay: the resolution and frame generation change how a peer renders
      * mid-match; only the presentation of the frame we already show may
      * change. The rest is saved for the next session. */
@@ -13130,7 +13135,7 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
     if (!g_overlay_settings_path.empty()) {
         try {
             PSXRecompV4::UserSettings us = PSXRecompV4::load_user_settings(g_overlay_settings_path);
-            us.fullscreen = next->fullscreen;                  us.has_fullscreen = true;
+            if (!g_fullscreen_run) { us.fullscreen = next->fullscreen; us.has_fullscreen = true; }
             us.frame_generation = next->frame_generation != 0; us.has_frame_generation = true;
             us.vsync = next->vsync; us.has_vsync = true;
             us.renderer = next->renderer;                      us.has_renderer = true;
@@ -20593,6 +20598,7 @@ static int runtime_menu_setting_set(void*, int setting, int value) {
         if (!sdl_window || value < 0 || value > 2) return 0;
         if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, value) != 0) return 0;
         g_fullscreen = value;
+        g_fullscreen_run = 0;
         apply_present_cadence();
         return 1;
     case PSX_MENU_SETTING_WINDOW_SCALE: {
@@ -22455,6 +22461,12 @@ int main(int argc, char** argv) {
         });
     }
 
+    if (!g_headless && !g_hidden_window && !psx_capture_requested() &&
+        psx_launcher_mode_fullscreen(std::getenv("RECOMPLAUNCHER_MODE"), g_fullscreen)) {
+        g_fullscreen_run = 1;
+        std::fprintf(stdout, "psxrecomp: started from Big Picture mode: fullscreen for this run\n");
+    }
+
 #if defined(RECOMP_LAUNCHER)
     /* Noninteractive acceptance of the real launcher callback AFTER config
      * resolution. Regional routing probes intentionally return before here. */
@@ -22501,9 +22513,9 @@ int main(int argc, char** argv) {
                 (!resolved_disc.empty() && std::filesystem::exists(resolved_disc, gm_ec));
             if (disc_ready && !force_launcher) force_no_launcher = true;
             /* Borderless (gamescope owns the display mode), this run only:
-             * set after the launcher would have seeded it, so a desktop
-             * session's saved Fullscreen choice is never rewritten. */
-            if (force_no_launcher) g_fullscreen = 1;
+             * a desktop session's saved Fullscreen choice is never
+             * rewritten. */
+            if (force_no_launcher) g_fullscreen_run = 1;
             std::fprintf(stdout, "psxrecomp: game mode (%s): fullscreen, %s\n", gm_why,
                          force_no_launcher ? "no launcher"
                                            : "launcher first (no disc set up yet)");
@@ -24600,7 +24612,8 @@ session_reboot:
         if (psx_capture_failed()) return 2;
     }
     s_window_fullscreen = {};
-    if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, g_fullscreen) != 0)
+    if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen,
+                                  g_fullscreen_run ? g_fullscreen_run : g_fullscreen) != 0)
         std::fprintf(stderr, "Fullscreen setup failed: %s\n", SDL_GetError());
 
     /* No maximise: the default size (window_size.h) leaves a third of the
