@@ -42,6 +42,11 @@ def main():
     text = (root / 'src/main.cpp').read_text(encoding='utf-8')
     for site in CALL_SITES:
         assert site in text, 'main.cpp no longer anchors: ' + site
+    # A relative --memcard-dir counts from the program folder, with or without a
+    # data folder (docs/DATA_FOLDER.md).
+    assert text.count('memcard_dir = std::filesystem::path(cli_memcard_dir);') == \
+        text.count('memcard_dir = exe_dir_from_argv(argv[0]) / memcard_dir;') == 2, \
+        'a relative --memcard-dir no longer counts from the program folder'
     adapters = []
     for name in ('normalize_disc_path_for_launch', 'resolve_persisted_disc_path',
                  'anchor_on_player_dir', 'anchor_card_path'):

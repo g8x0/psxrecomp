@@ -22408,7 +22408,7 @@ int main(int argc, char** argv) {
     if (cli_memcard_dir) {
         memcard_dir = std::filesystem::path(cli_memcard_dir);
         if (memcard_dir.is_relative())
-            memcard_dir = player_dir_from_argv(argv[0]) / memcard_dir;
+            memcard_dir = exe_dir_from_argv(argv[0]) / memcard_dir;
         memcard_dir = memcard_dir.lexically_normal();
         memcard1_path.clear();
         memcard2_path.clear();
@@ -23739,7 +23739,7 @@ int main(int argc, char** argv) {
     if (cli_memcard_dir) {
         memcard_dir = std::filesystem::path(cli_memcard_dir);
         if (memcard_dir.is_relative())
-            memcard_dir = player_dir_from_argv(argv[0]) / memcard_dir;
+            memcard_dir = exe_dir_from_argv(argv[0]) / memcard_dir;
         memcard_dir = memcard_dir.lexically_normal();
         memcard1_path.clear();
         memcard2_path.clear();
