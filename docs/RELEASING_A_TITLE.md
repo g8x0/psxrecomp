@@ -99,6 +99,37 @@ A refused state changes nothing in the running game. The log says what differs:
 `savestate_slot_compatible()` (`savestate.h`) gives the same text for one slot, so
 a menu can mark old states before the player picks one.
 
+### Keeping save states across updates
+
+Build with `-DPSX_PORTABLE_SAVE_STATES=ON` (off by default) and a player's own
+load also takes a state from another build, when that state can be trusted here.
+Each saved file then records what its build needs from a later one. The load goes
+ahead only if all of these match:
+
+- the BIOS, the game, and the size of main memory;
+- the save format: `BOOT_STATE_VERSION` and `BOOT_STATE_FORMAT_REVISION`;
+- the faithful or enhanced profile, the PGXP or widescreen code flavor, and
+  `PSX_SAVESTATE_IMPL_TAG`;
+- the extra memory of mods and enhancements, and the mods that keep data in the
+  state;
+- the address the game resumes at, which must be in game memory. A save made
+  while the BIOS runs waits up to half a second for game code.
+
+Otherwise it is refused as before, with the reason in the log. Netplay, rewind,
+input recordings and checkpoints always need the exact build.
+
+What to know before you turn it on:
+
+- Turn it on before the first public release. A state saved without it has no
+  record (`no_build_record` in the log) and stays with its own build.
+- The check cannot see a change in your own mods or hooks that gives their
+  saved memory a new meaning. Change their data version when that happens.
+- When you change a save state section, raise one of the two format numbers.
+  `runtime/tests/test_save_state_format.py` fails until you do. Old states are
+  then refused, not misread.
+- Still tell players to save to the memory card before they update, and try one
+  old state before each release.
+
 ## What the command does
 
 Any failure ends with `PACKAGING FAILED: <reason>` and a non-zero exit code.
