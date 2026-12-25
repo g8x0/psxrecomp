@@ -274,6 +274,12 @@ void gl_renderer_invalidate_present(void);
  * settings stay; the caller restages VRAM and reloads what it had uploaded.
  * 1 on success, else the renderer is shut down. */
 int  gl_renderer_restart_context(void);
+/* The picture a paused game keeps on screen (gl_renderer_present_hold_last):
+ * keep copies it to memory while the context is there, restore puts it back
+ * and frees the copy. A restart of a healthy context keeps it by itself. Call
+ * restore after gl_renderer_invalidate_present, which drops the picture. */
+void gl_renderer_keep_picture(void);
+void gl_renderer_restore_picture(void);
 /* After savestate restore: push the CPU VRAM mirror into the GL FBO. Needed
  * when the load happened while GP1 depth24 was on — the normal path skips
  * framebuffer-sized uploads, which also skipped the full-VRAM boot_state

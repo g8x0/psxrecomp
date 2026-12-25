@@ -12875,6 +12875,8 @@ extern "C" int psx_frontend_rebuild_graphics(void) {
         load_bezel_artwork();
         gl_renderer_restage_vram_after_savestate();
         gl_renderer_invalidate_present();
+        gl_renderer_restore_picture();
+        dynres_note_savestate_loaded();   /* the rebuild's time is not load */
         return 1;
     }
     if (!sdl_renderer) return 0;
@@ -12882,7 +12884,16 @@ extern "C" int psx_frontend_rebuild_graphics(void) {
     sdl_texture_width = sdl_texture_height = 0;
     SDL_DestroyRenderer(sdl_renderer);
     sdl_renderer = nullptr;
-    return ensure_sw_sdl_present() == 0;
+    if (ensure_sw_sdl_present() != 0) return 0;
+    /* A paused game keeps showing its last picture. */
+    if (s_sw_hold_valid) {
+        if (ensure_sdl_present_texture(s_sw_hold_src.w, s_sw_hold_src.h) == 0)
+            SDL_UpdateTexture(sdl_texture, &s_sw_hold_src, sdl_pixel_buf,
+                              (int)(s_sw_hold_src.w * sizeof(uint32_t)));
+        else
+            s_sw_hold_valid = 0;
+    }
+    return 1;
 }
 
 #if defined(__ANDROID__)
@@ -12890,7 +12901,7 @@ extern "C" int psx_frontend_rebuild_graphics(void) {
  * on without telling it, so everything the player owns goes to disk now. The
  * GL context comes to this thread, where SDL puts it away and takes it back. */
 static void android_to_background() {
-    if (g_gl_active) gl_renderer_sync_cpu();
+    if (g_gl_active) { gl_renderer_sync_cpu(); gl_renderer_keep_picture(); }
     memcard_flush_all();
     game_options_save_now();
 }
@@ -12907,7 +12918,11 @@ static void android_to_foreground(int context_lost) {
     s_fps_last_frame = 0;
     g_audio_cycle_resync = 1;
     starvation_watchdog_heartbeat();
-    if (g_gl_active) gl_renderer_invalidate_present();
+    dynres_note_savestate_loaded();   /* the time away is not load */
+    if (g_gl_active && !context_lost) {
+        gl_renderer_invalidate_present();
+        gl_renderer_restore_picture();
+    }
 }
 #endif
 

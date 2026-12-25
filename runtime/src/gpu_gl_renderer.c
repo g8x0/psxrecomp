@@ -666,6 +666,7 @@ static inline int    alloc_scale_for(int cur) {
 static void          dyn_context_ready(void);   /* after init_gpu_raster */
 static void          dyn_after_present(void);   /* a step's post-present point */
 static int           s_dyn_on = 0;              /* gl_renderer_set_dynamic_resolution */
+static int           s_dyn_pending = 0;         /* level a step still has to reach */
 static GlHostLedger  s_dyn_ledger;              /* host time totals (s_dyn_on only) */
 static uint64_t      s_dyn_last_swap_ticks = 0;
 /* Netplay: SW@1× + GPU@s_out_scale dual write; CPU VRAM always authoritative. */
@@ -1495,6 +1496,65 @@ static void hold_invalidate(void) {
     s_hold_kind = HOLD_NONE;
     s_hold_image.tex = 0;
     s_hold_image.w = s_hold_image.h = 0;
+}
+
+/* The held picture in memory, across a context the driver may take away: a
+ * paused game draws nothing new that could replace it. */
+static struct {
+    uint8_t *px;   /* RGBA8, rows as the texture holds them */
+    int kind, w, h, src_w, src_h, force_4_3, linear;
+} s_hold_kept;
+
+static void hold_kept_drop(void) {
+    free(s_hold_kept.px);
+    memset(&s_hold_kept, 0, sizeof s_hold_kept);
+}
+
+void gl_renderer_keep_picture(void) {
+    GL_RT_SYNC("keep_picture");
+    hold_kept_drop();
+    if (!s_ctx || s_hold_kind == HOLD_NONE || !s_hold_image.tex) return;
+    const int w = s_hold_image.w, h = s_hold_image.h;
+    uint8_t *px = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
+    if (!px) return;
+    GLuint fbo = 0;
+    p_glGenFramebuffers(1, &fbo);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, fbo);
+    p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0,
+                             GL_TEXTURE_2D, s_hold_image.tex, 0);
+    const int ok = p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER) == PSXGL_FRAMEBUFFER_COMPLETE;
+    if (ok) glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    p_glDeleteFramebuffers(1, &fbo);
+    if (!ok) { free(px); return; }
+    s_hold_kept.px = px;
+    s_hold_kept.kind = s_hold_kind;
+    s_hold_kept.w = w;
+    s_hold_kept.h = h;
+    s_hold_kept.src_w = s_hold_src_w;
+    s_hold_kept.src_h = s_hold_src_h;
+    s_hold_kept.force_4_3 = s_hold_force_4_3;
+    s_hold_kept.linear = s_hold_linear;
+}
+
+void gl_renderer_restore_picture(void) {
+    GL_RT_SYNC("restore_picture");
+    if (s_ctx && s_hold_kept.px) {
+        hold_ensure_tex(s_hold_kept.w, s_hold_kept.h);
+        glBindTexture(GL_TEXTURE_2D, s_hold_tex);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, s_hold_kept.w, s_hold_kept.h,
+                        GL_RGBA, GL_UNSIGNED_BYTE, s_hold_kept.px);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        s_hold_kind = s_hold_kept.kind;
+        s_hold_image.tex = s_hold_tex;
+        s_hold_image.w = s_hold_tw;
+        s_hold_image.h = s_hold_th;
+        s_hold_src_w = s_hold_kept.src_w;
+        s_hold_src_h = s_hold_kept.src_h;
+        s_hold_force_4_3 = s_hold_kept.force_4_3;
+        s_hold_linear = s_hold_kept.linear;
+    }
+    hold_kept_drop();
 }
 
 /* Defined after present_target_quad / letterbox helpers. */
@@ -7896,7 +7956,9 @@ int gl_renderer_restart_context(void) {
     SDL_Window *win = s_win;
     /* SDL may have made a context of its own in place of the lost one. */
     SDL_GLContext given = SDL_GL_GetCurrentContext();
-    if (given == s_ctx) { given = NULL; ensure_cpu(); }
+    if (given == s_ctx) { given = NULL; ensure_cpu(); gl_renderer_keep_picture(); }
+    /* Dynamic resolution: the level in use, or the one about to be. */
+    const int level = s_dyn_pending ? s_dyn_pending : s_hr_scale;
     /* Guest state a new context starts without. */
     const int wide_w = g_wide_w, wide_off = g_wide_off;
     const int wide_base = g_wide_cur ? g_wide_cur_base : -1;
@@ -7907,6 +7969,8 @@ int gl_renderer_restart_context(void) {
     if (!ok) return 0;
     if (wide_w > 0) glb_wide_configure(wide_w, wide_off);
     if (wide_base >= 0) glb_wide_set_target(wide_base);
+    /* A new context starts at the ceiling. */
+    if (s_alloc_scale && level != s_hr_scale) gl_renderer_step_internal_scale_now(level);
     return 1;
 }
 
@@ -11221,7 +11285,6 @@ static GLint  s_dyn_tl_uHr = -1, s_dyn_tl_uS = -1;
 static GLint  s_dyn_seed_uSrc = -1, s_dyn_seed_uS = -1;
 static GLint  s_dyn_rs_uSrc = -1, s_dyn_rs_uOld = -1, s_dyn_rs_uNew = -1;
 static GLint  s_dyn_rs_uOff = -1, s_dyn_rs_uSrcOff = -1;
-static int    s_dyn_pending = 0;
 static int    s_dyn_timing = -1;        /* PSX_DYNRES_TIMING: glFinish per part */
 static GlDynresStats s_dyn_stats;
 
