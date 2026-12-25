@@ -428,10 +428,6 @@ option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" OFF)
 # On-screen messages (save states, volume bar, disc...) in a build without the
 # launcher. They use the runtime's own font. Launcher builds always have them.
 option(PSX_HOST_OSD "Draw on-screen messages in builds without the launcher" OFF)
-# Keep players' save states working after an update: a state also loads in
-# another build when its format, BIOS, game, memory size and mods fit
-# (docs/RELEASING_A_TITLE.md). Netplay, rewind and replays stay exact.
-option(PSX_PORTABLE_SAVE_STATES "Let players load save states from another build" OFF)
 # The OpenGL renderer on OpenGL ES 3.1 instead of desktop OpenGL 3.3
 # (gpu_gl_es.h). Android has no other; elsewhere it is for testing.
 option(PSX_GL_ES "Build the OpenGL renderer for OpenGL ES 3.1" OFF)
@@ -2554,9 +2550,6 @@ function(psxrecomp_add_runtime_target target)
 
     if(PSX_HOST_OSD AND NOT PSXRT_ORACLE)
         target_compile_definitions(${target} PRIVATE PSX_HOST_OSD=1)
-    endif()
-    if(PSX_PORTABLE_SAVE_STATES)
-        target_compile_definitions(${target} PRIVATE PSX_PORTABLE_SAVE_STATES=1)
     endif()
 
     # Shared recomp-ui Dear ImGui launcher (not in the oracle build — that's headless).

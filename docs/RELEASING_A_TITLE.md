@@ -76,35 +76,8 @@ with an artifact but no matching checksum is incomplete.
 
 ## Save states from an older release
 
-A save state loads only in a build that runs the guest the same way. The build's
-identity covers the text of many toolkit sources and the generated code, so most
-toolkit updates change it, even when the edit looks harmless. Memory cards are
-not affected.
-
-Compare `"identity"` in the `.execution.json` beside the old and the new program.
-If it differs, older save states do not load: say so in the release notes, and
-tell players to save to the memory card before they update. If it is the same,
-try one old state, because mods and enabled enhancements count too.
-
-A refused state changes nothing in the running game. The log says what differs:
-
-| In the log | What differs |
-| --- | --- |
-| `execution_profile=` | the build's identity (its first eight digits) |
-| `enhancement_memory=` | the extra memory that mods or enhancements use |
-| `host_provider=` | the mods or systems that keep their own data in the state |
-| `main_ram=` | 2 MiB or 8 MiB of main memory |
-| `codegen_hash=`, `abi_tag=`, `codegen_ver=` | the compiled code's format |
-
-`savestate_slot_compatible()` (`savestate.h`) gives the same text for one slot, so
-a menu can mark old states before the player picks one.
-
-### Keeping save states across updates
-
-Build with `-DPSX_PORTABLE_SAVE_STATES=ON` (off by default) and a player's own
-load also takes a state from another build, when that state can be trusted here.
-Each saved file then records what its build needs from a later one. The load goes
-ahead only if all of these match:
+A player's own load takes a save state from an older build of the title when it
+fits the new one. All of these must match:
 
 - the BIOS, the game, and the size of main memory;
 - the save format: `BOOT_STATE_VERSION` and `BOOT_STATE_FORMAT_REVISION`;
@@ -115,20 +88,34 @@ ahead only if all of these match:
 - the address the game resumes at, which must be in game memory. A save made
   while the BIOS runs waits up to half a second for game code.
 
-Otherwise it is refused as before, with the reason in the log. Netplay, rewind,
-input recordings and checkpoints always need the exact build.
+Otherwise the state is refused and the running game does not change. The log says
+what differs, and `savestate_slot_compatible()` (`savestate.h`) gives the same
+text for one slot, so a menu can mark such states. Netplay, rewind, input
+recordings and checkpoints always need the exact build.
 
-What to know before you turn it on:
+| In the log | What differs |
+| --- | --- |
+| `no_build_record` | the state is from before the build record existed |
+| `format_revision=`, `version=` | the save format |
+| `enhanced_profile=`, `codegen_flavor=`, `implementation_tag=` | how the game code runs |
+| `enhancement_memory=` | the extra memory that mods or enhancements use |
+| `host_provider=` | the mods or systems that keep their own data in the state |
+| `main_ram=` | 2 MiB or 8 MiB of main memory |
+| `resume_pc=` | it was saved inside the BIOS |
+| `execution_profile=`, `codegen_hash=`, `abi_tag=`, `codegen_ver=` | the exact build, where that is required |
 
-- Turn it on before the first public release. A state saved without it has no
-  record (`no_build_record` in the log) and stays with its own build.
-- The check cannot see a change in your own mods or hooks that gives their
-  saved memory a new meaning. Change their data version when that happens.
+Before a release:
+
+- Try one state from the release before it. If states are refused, say so in the
+  release notes and tell players to save to the memory card before they update.
+  Memory cards are not affected.
+- States from toolkit versions before this record existed (`no_build_record` in
+  the log) stay with their own build.
+- The check cannot see a change in your own mods or hooks that gives their saved
+  memory a new meaning. Change their data version when that happens.
 - When you change a save state section, raise one of the two format numbers.
   `runtime/tests/test_save_state_format.py` fails until you do. Old states are
   then refused, not misread.
-- Still tell players to save to the memory card before they update, and try one
-  old state before each release.
 
 ## What the command does
 

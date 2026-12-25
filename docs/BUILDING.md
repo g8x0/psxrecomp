@@ -145,9 +145,6 @@ A build without the launcher (`-DPSX_RECOMP_UI=OFF`) draws no on-screen messages
 such as "Quick saved" or the volume bar. Add `-DPSX_HOST_OSD=ON` to draw them
 with the runtime's own font.
 
-Add `-DPSX_PORTABLE_SAVE_STATES=ON` to let players load save states made by
-another build; see [Releasing a title](RELEASING_A_TITLE.md#keeping-save-states-across-updates).
-
 The recompiler writes `runtime/include/overlay_codegen_hash.h` inside its build
 directory. A runtime build writes its copy inside that runtime build directory.
 Neither build changes the source checkout. Setup packaging copies the exact
