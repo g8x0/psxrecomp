@@ -75,6 +75,24 @@ int main() {
     each_player_setting(round_trip);
     assert(count > 50);
 
+    /* Quotation marks and backslashes in a text setting (a folder pasted with
+     * its quotes, a player name) leave the file readable, or the next start
+     * would ignore every setting in it. */
+    PlayerPreferences quoted;
+    quoted.volume = 40;
+    quoted.has_volume = true;
+    quoted.netplay_player_name = "The \"Duke\" \\o/";
+    quoted.has_netplay_player_name = true;
+    assert(player_menu_setting_accepts(*player_menu_setting("memcard.dir"), "\"D:/Saves\""));
+    player_setting_typed_set(quoted, "memcard.dir", "\"D:/Saves\"");
+    assert(quoted.memcard_dir == std::filesystem::u8path("D:/Saves"));
+    quoted.memcard1_path = std::filesystem::u8path("D:/Saves/\"best\" card.mcd");
+    quoted.has_memcard1_path = true;
+    assert(PSXRecompV4::save_user_settings(path, quoted));
+    quoted = PSXRecompV4::load_user_settings(path);
+    assert(!quoted.parse_error && quoted.volume == 40);
+    assert(quoted.netplay_player_name == "The \"Duke\" \\o/");
+
     /* A whole number written another way keeps its value. */
     PlayerPreferences volume;
     assert(player_menu_setting_accepts(*player_menu_setting("audio.volume"), "1e2"));

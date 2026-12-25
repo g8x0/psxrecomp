@@ -3982,16 +3982,16 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
         (s.has_netplay_lobby_url && !s.netplay_lobby_url.empty())) {
         f << "\n[netplay]\n";
         if (s.has_netplay_player_name && !s.netplay_player_name.empty())
-            f << "player_name = \"" << s.netplay_player_name << "\"\n";
+            f << "player_name = " << std::quoted(s.netplay_player_name) << "\n";
         if (s.has_netplay_lobby_url && !s.netplay_lobby_url.empty())
-            f << "lobby_url = \"" << s.netplay_lobby_url << "\"\n";
+            f << "lobby_url = " << std::quoted(s.netplay_lobby_url) << "\n";
     }
     if (s.has_bios_path)
-        f << "\n[bios]\npath = \"" << rel(s.bios_path) << "\"\n";
+        f << "\n[bios]\npath = " << std::quoted(rel(s.bios_path)) << "\n";
     if (s.has_disc_path || s.has_disc_index) {
         f << "\n[disc]\n";
         if (s.has_disc_path)
-            f << "path = \"" << rel(s.disc_path) << "\"\n";
+            f << "path = " << std::quoted(rel(s.disc_path)) << "\n";
         /* Only meaningful for a multi-disc title; harmless (and informative)
          * for a single-disc one, where it is always 1. */
         if (s.has_disc_index)
@@ -4001,11 +4001,11 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
         s.has_memcard1_enabled || s.has_memcard2_enabled) {
         f << "\n[memcard]\n";
         if (s.has_memcard_dir)
-            f << "dir     = \"" << rel_card(s.memcard_dir) << "\"\n";
+            f << "dir     = " << std::quoted(rel_card(s.memcard_dir)) << "\n";
         if (s.has_memcard1_path)
-            f << "card1   = \"" << rel_card(s.memcard1_path) << "\"\n";
+            f << "card1   = " << std::quoted(rel_card(s.memcard1_path)) << "\n";
         if (s.has_memcard2_path)
-            f << "card2   = \"" << rel_card(s.memcard2_path) << "\"\n";
+            f << "card2   = " << std::quoted(rel_card(s.memcard2_path)) << "\n";
         if (s.has_memcard1_enabled)
             f << "enable1 = " << (s.memcard1_enabled ? "true" : "false") << "\n";
         if (s.has_memcard2_enabled)
@@ -4025,7 +4025,7 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
             write_extra("controller",false);
             for (int i = 0; i < UserSettings::kMaxControllerPlayers; ++i) {
                 if (s.has_p_device[i])
-                    f << player_key(i, "device") << " = \"" << s.p_device[i] << "\"\n";
+                    f << player_key(i, "device") << " = " << std::quoted(s.p_device[i]) << "\n";
                 if (s.has_p_mode[i])
                     f << player_key(i, "mode") << "   = \""
                       << pad_mode_to_string(s.p_mode[i]) << "\"\n";
@@ -4055,7 +4055,7 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
 
     if (s.has_language) {
         f << "\n[localization]\n";
-        f << "language = \"" << s.language << "\"\n";
+        f << "language = " << std::quoted(s.language) << "\n";
     }
     if (s.has_parappa_timing_mode || s.has_parappa_timing_extra_early ||
         s.has_parappa_timing_extra_late) {
