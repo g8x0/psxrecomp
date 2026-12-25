@@ -1,0 +1,93 @@
+# Android
+
+The runtime builds for Android as a library, `libmain.so`, that SDL's
+`SDLActivity` loads. SDL3 is linked in. The app around it (its activity, touch
+buttons, first-start screens and packaging) is the title's own.
+
+- 64-bit ARM only, Android 8.0 (API 26) or newer.
+- The picture needs OpenGL ES 3.1. A device without it, or
+  `video.renderer = "software"`, gets the software renderer.
+- **Not yet run on a phone.** See [What is checked](#what-is-checked).
+
+## Build
+
+NDK r28 or newer, Ninja and a `clang` for your own computer. Configure as for
+any other build, with the NDK's toolchain file:
+
+```sh
+cmake -S . -B build-android -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
+  -DPSXRECOMP_HOST_C_COMPILER=clang -DPSXRECOMP_HOST_CXX_COMPILER=clang++
+```
+
+zlib and SDL3 are always fetched (or taken from `third_party/`), never the
+system's. There is no compiler on a phone: overlays must be compiled into the
+library, as for a release ([COMPILING_OVERLAYS.md](COMPILING_OVERLAYS.md)).
+
+## The app
+
+- **Java.** Use the `org.libsdl.app` files of the same SDL version, from the
+  fetched source: `_deps/sdl3-src/android-project/app/src/main/java`. The library
+  name is `main`, the function `SDL_main`; both are `SDLActivity`'s defaults.
+- **Files.** An APK is not a folder, so the app unpacks what a desktop release
+  has beside its program (`game.toml`, `assets/`, `bios/`, `mods/bundled/`) before it
+  starts the game. The game looks for them in its data folder, or without one in
+  `Context.getFilesDir()`.
+- **Arguments.** `SDLActivity.getArguments()` returns the usual options, for
+  example `--data-dir <folder>` and `--disc <file>`. Both must be real paths: a
+  `content://` address does not work. See [DATA_FOLDER.md](DATA_FOLDER.md).
+- **Restart from the menu.** A library cannot start its process again. After
+  everything is saved, `SDLActivity.onUnhandledMessage(0x8001, 0)` is called. The
+  app starts the game activity again and ends this process. If nothing happens
+  within five seconds, the game ends.
+- **Controls.** The game reads SDL gamepads. Touch buttons can be a virtual one
+  (`SDL_AttachVirtualJoystick`, type gamepad), attached at any time.
+- **Messages** go to logcat with the tag `psxrecomp`.
+
+## Leaving the game and coming back
+
+As the app leaves the screen, memory cards and the game's own options are
+written, the sound stops and the game stands still. When it is back it goes on
+from the same moment.
+
+Android normally keeps the graphics context. If it does not, the renderer is
+made again and filled from the guest's video memory, which is complete in
+memory. Pictures that a title's own code uploaded (a native HUD, texture banks)
+are not: such a title must upload them again. If no renderer can be made, the
+game asks for a restart.
+
+`present_thread` is off on Android: it would hold a second graphics context,
+which SDL does not put away with the first.
+
+## OpenGL ES
+
+`PSX_GL_ES` builds the OpenGL renderer for OpenGL ES 3.1. It is always on for
+Android and can be turned on for a desktop build. Some options need more than
+3.1 requires, and check for it:
+
+| Missing | Effect |
+|---|---|
+| Dual-source blending | Semi-transparent textures are drawn in two passes. Same picture, a little slower. |
+| Colour buffers with fractions | Bloom uses 8 bits per colour, and post effects get no depth picture. |
+| Interpolation without perspective | It is undone in the shader. Colours can differ by a few 8-bit steps in the widescreen margins with smooth motion. |
+
+`PSX_GL_ES_PLAIN=1` in the environment pretends that all three are missing.
+
+## Stack
+
+Android gives an app's threads 1 MB of stack. The game runs on a thread of its
+own with 64 MB, as in the Windows builds, and the stacks of its guest threads are
+inside that thread's: Java refuses calls that come from a stack it does not know.
+
+## What is checked
+
+- The build and link for API 26.
+- The guest thread switch (`psx_fiber_test` with `PSX_FIBER_ARM64_ASM`), on a
+  64-bit ARM Linux computer.
+- The renderer tests on OpenGL ES 3.1, on a desktop graphics card.
+- A lost graphics context (`gl_context_restart_test`; `gl_restart_context` on the
+  debug server does the same to a running game).
+
+Never checked so far: a real phone or its graphics driver, sound, touch, leaving
+the app and coming back, and speed.

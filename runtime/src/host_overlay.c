@@ -1,5 +1,6 @@
 /* host_overlay.c -- see host_overlay.h. */
 #include "host_overlay.h"
+#include "host_android.h"
 
 #include <stdatomic.h>
 #include <stddef.h>
@@ -344,6 +345,13 @@ void psx_relaunch_self_with(int argc, char** argv, const char* const* extra, int
 #include <mach-o/dyld.h>
 #endif
 void psx_relaunch_self(int argc, char** argv) { psx_relaunch_self_with(argc, argv, NULL, 0); }
+#if defined(__ANDROID__)
+/* The app starts the game again (host_android.h) with its own arguments. */
+void psx_relaunch_self_with(int argc, char** argv, const char* const* extra, int extra_n) {
+    (void)argc; (void)argv; (void)extra; (void)extra_n;
+    psx_android_request_restart();
+}
+#else
 void psx_relaunch_self_with(int argc, char** argv, const char* const* extra, int extra_n) {
     char path[4096];
     char** av = argv;
@@ -385,4 +393,5 @@ void psx_relaunch_self_with(int argc, char** argv, const char* const* extra, int
     execv(path[0] ? path : argv[0], av);
     if (av != argv) free(av);
 }
+#endif
 #endif

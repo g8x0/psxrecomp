@@ -14,6 +14,7 @@
  *   - Windows: the Win32 Fiber API (ConvertThreadToFiber / CreateFiber /
  *     SwitchToFiber / DeleteFiber). Behavior is identical to the original.
  *   - POSIX (macOS/Linux): ucontext (makecontext / swapcontext).
+ *   - Android (arm64): a stack switch in assembly.
  *
  * Cooperative, single-threaded: exactly one fiber runs at a time and all
  * switches are explicit. psx_fiber_current() is the GetCurrentFiber analog.
@@ -40,6 +41,12 @@ psx_fiber_t psx_fiber_current(void);
 
 /* Create a fiber with its own stack. It does not run until switched to. */
 psx_fiber_t psx_fiber_create(size_t stack_size, psx_fiber_entry entry, void* arg);
+
+/* Only the arm64 assembly backend (Android) has this: take the stacks of the
+ * fibers created from here on out of [memory, memory + size), and from the
+ * heap only when it is full. Java refuses a call from native code whose stack
+ * lies outside its thread's own, so on Android they are part of that. */
+void psx_fiber_use_stack_memory(void* memory, size_t size);
 
 /* Switch execution to target; the caller is suspended until switched back. */
 void psx_fiber_switch(psx_fiber_t target);

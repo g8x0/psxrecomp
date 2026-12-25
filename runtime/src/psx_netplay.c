@@ -10,6 +10,7 @@
 #include "netplay_ice_hub.h"
 
 #include "host_time.h"
+#include "host_android.h"
 #include "memcard.h"
 #include "savestate.h"
 #include "host_report_path.h"
@@ -4820,6 +4821,8 @@ int psx_netplay_start(const PsxNetplayConfig *cfg)
             uint32_t cap = (uint32_t)sizeof(exe);
             ssize_t n = _NSGetExecutablePath(exe, &cap) == 0
                             ? (ssize_t)strlen(exe) : -1;
+#elif defined(__ANDROID__)
+            ssize_t n = psx_android_program_file(exe, sizeof(exe)) ? (ssize_t)strlen(exe) : -1;
 #else
             ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
 #endif

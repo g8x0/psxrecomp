@@ -200,6 +200,12 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "disc_content_hash.h"
 #include "sbi_setup.h"
 #include "host_data_dir.h"
+#include "host_android.h"
+#if defined(__ANDROID__)
+/* Every event loop here waits out the time the app is off the screen. */
+#define SDL_PollEvent psx_android_poll_event
+#define SDL_PumpEvents psx_android_pump_events
+#endif
 #include "host_report_path.h"
 #include "disc_roster.h"
 #include "program_set_lock.h"
@@ -1542,6 +1548,10 @@ static void apply_internal_resolution(int display_px_h) {
 }
 
 static std::string   g_bezel_path;      /* mod-owned OpenGL margin artwork */
+/* main()'s arguments, for the in-game menu's seamless relaunch and the
+ * executable's folder. */
+static int g_main_argc = 0;
+static char** g_main_argv = nullptr;
 static int           g_fullscreen     = 0;  /* tri-state: 0 windowed, 1 borderless (desktop)
                                               * fullscreen, 2 exclusive fullscreen */
 /* Fullscreen mode this run opens in instead (Game Mode, an external launcher's
@@ -2501,6 +2511,10 @@ static void configure_core_gl_context_attributes() {
         }
     }
 #endif
+#if defined(PSX_GL_ES)   /* gpu_gl_es.h */
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    major = 3; minor = 1;
+#endif
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, major);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
@@ -3182,6 +3196,16 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
             exe_dir = fs::path(std::wstring(buf, buf + n)).parent_path();
         }
     }
+#endif
+#if defined(__ANDROID__)
+    // An app has no folder with a program in it. The app unpacks the shipped
+    // files (game.toml, assets, mods) into its data folder, so both are one
+    // place, as in an ordinary Windows folder (docs/ANDROID.md).
+    exe_dir = psx_host_data_dir();
+    if (exe_dir.empty()) {
+        if (const char* files = SDL_GetAndroidInternalStoragePath()) exe_dir = files;
+    }
+    if (!exe_dir.empty()) return exe_dir;
 #endif
     // Inside an AppImage the binary lives in a read-only mount and argv[0] can
     // be a bare name or symlink (launched via PATH / a .desktop file). $APPIMAGE
@@ -11006,6 +11030,10 @@ static std::filesystem::path replay_exe_file(void) {
     const DWORD n = GetModuleFileNameW(NULL, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
     if (n > 0 && n < (DWORD)(sizeof(buf) / sizeof(buf[0]))) return std::filesystem::path(std::wstring(buf, buf + n));
     return {};
+#elif defined(__ANDROID__)
+    char path[4096];
+    return psx_android_program_file(path, sizeof path) ? std::filesystem::path(path)
+                                                       : std::filesystem::path();
 #else
     std::error_code ec;
     const auto p = std::filesystem::read_symlink("/proc/self/exe", ec);
@@ -12797,6 +12825,91 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
 #endif
     return ep;
 }
+
+/* Bezel artwork (Mods), into the current GL context. */
+static void load_bezel_artwork() {
+    if (g_bezel_path.empty() || !g_gl_active) return;
+    /* A relative artwork path names a file shipped beside the
+     * executable (e.g. a title's staged bezels/), so anchor it on the
+     * exe directory -- never cwd (see exe_dir_from_argv). An absolute
+     * path, such as the builtin bezel's owner-selected resource, is
+     * used unchanged. */
+    const std::filesystem::path bp = PSXRecompV4::host_resolve(
+        exe_dir_from_argv(g_main_argv[0]), std::filesystem::path(g_bezel_path));
+    std::vector<unsigned char> file;
+    /* fs::path stream: the exe directory is a wide Windows path, which
+     * a narrow fopen() of bp.string() cannot open when it is non-ASCII. */
+    std::ifstream bf(bp, std::ios::binary | std::ios::ate);
+    if (bf.is_open()) {
+        const std::streamoff len = bf.tellg();
+        if (len > 0) {
+            file.resize((size_t)len);
+            bf.seekg(0, std::ios::beg);
+            if (!bf.read(reinterpret_cast<char*>(file.data()),
+                         (std::streamsize)file.size()))
+                file.clear();
+        }
+    }
+    int bw = 0, bh = 0, bc = 0;
+    unsigned char *px = file.empty() ? nullptr
+        : stbi_load_from_memory(file.data(), (int)file.size(), &bw, &bh, &bc, 4);
+    if (px) {
+        gl_renderer_set_bezel(px, bw, bh);
+        stbi_image_free(px);
+        std::fprintf(stdout, "psxrecomp: bezel artwork %dx%d from %s\n",
+                     bw, bh, bp.string().c_str());
+    } else {
+        std::fprintf(stdout, "psxrecomp: bezel artwork not loaded: %s\n",
+                     bp.string().c_str());
+    }
+}
+
+/* The graphics driver dropped everything it held for this window (a phone may,
+ * while the game is in the background). Make it again: the guest's VRAM is
+ * complete in memory, so the game goes on where it was. */
+extern "C" int psx_frontend_rebuild_graphics(void) {
+    if (g_gl_active) {
+        g_gl_active = gl_renderer_restart_context() != 0;
+        if (!g_gl_active) return 0;
+        s_render_thread_tried = 0;
+        load_bezel_artwork();
+        gl_renderer_restage_vram_after_savestate();
+        gl_renderer_invalidate_present();
+        return 1;
+    }
+    if (!sdl_renderer) return 0;
+    if (sdl_texture) { SDL_DestroyTexture(sdl_texture); sdl_texture = nullptr; }
+    sdl_texture_width = sdl_texture_height = 0;
+    SDL_DestroyRenderer(sdl_renderer);
+    sdl_renderer = nullptr;
+    return ensure_sw_sdl_present() == 0;
+}
+
+#if defined(__ANDROID__)
+/* The player left the game. Android may end the process at any time from here
+ * on without telling it, so everything the player owns goes to disk now. The
+ * GL context comes to this thread, where SDL puts it away and takes it back. */
+static void android_to_background() {
+    if (g_gl_active) gl_renderer_sync_cpu();
+    memcard_flush_all();
+    game_options_save_now();
+}
+
+/* The player came back: no time has passed for the game. */
+static void android_to_foreground(int context_lost) {
+    if (context_lost && !psx_frontend_rebuild_graphics()) {
+        std::fprintf(stderr, "psxrecomp: the picture could not be restored; restarting the game\n");
+        psx_android_request_restart();
+        std::_Exit(0);
+    }
+    s_frame_pacer = FramePacer{ 0 };
+    s_fps_last_time = 0;
+    s_fps_last_frame = 0;
+    g_audio_cycle_resync = 1;
+    starvation_watchdog_heartbeat();
+    if (g_gl_active) gl_renderer_invalidate_present();
+}
+#endif
 
 /* Render thread: start once, then close every frame (after its present,
  * before pacing, so the render thread draws while the guest waits). */
@@ -19603,9 +19716,6 @@ static uint32_t gcs_gate_read_ram(uint32_t phys, uint32_t size) {
 #endif
 #endif
 
-/* main()'s arguments, for the in-game menu's seamless relaunch. */
-static int g_main_argc = 0;
-static char** g_main_argv = nullptr;
 
 namespace {
 std::mutex g_ovl_mu;
@@ -20662,7 +20772,17 @@ static bool settle_player_dir(int argc, char** argv, std::string* problem) {
     return true;
 }
 
+#if defined(__ANDROID__)
+static int game_main(int argc, char** argv);
+int main(int argc, char** argv) { return psx_android_run(game_main, argc, argv); }
+static int game_main(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
+#if defined(__ANDROID__)
+    psx_android_log_start();
+    psx_android_lifecycle(android_to_background, android_to_foreground);
+#endif
     psx_disc_warning_set("");
     g_main_argc = argc;
     g_main_argv = argv;
@@ -23967,6 +24087,11 @@ session_reboot:
         gl_renderer_set_texture_window_batching((*e && *e != '0') ? 1 : 0);
     /* [video] render_thread A/B; PSX_RENDER_THREAD_FRAMES bounds frames in
      * flight (default 2). */
+#if defined(__ANDROID__)
+    /* It swaps on a second context of its own, which SDL would not put away
+     * when the app goes to the background. */
+    g_present_thread = 0;
+#endif
     g_render_thread_pref = g_render_thread;
     g_present_thread_pref = g_present_thread;
     g_frame_generation_pref = g_frame_generation;
@@ -24686,42 +24811,7 @@ session_reboot:
                          "starting at %dx (keys 0-9)\n", ceil_s, dbg_start_scale);
         }
 
-        /* Bezel artwork (Mods): load after the GL context exists. */
-        if (!g_bezel_path.empty() && g_gl_active) {
-            /* A relative artwork path names a file shipped beside the
-             * executable (e.g. a title's staged bezels/), so anchor it on the
-             * exe directory -- never cwd (see exe_dir_from_argv). An absolute
-             * path, such as the builtin bezel's owner-selected resource, is
-             * used unchanged. */
-            const std::filesystem::path bp = PSXRecompV4::host_resolve(
-                exe_dir_from_argv(argv[0]), std::filesystem::path(g_bezel_path));
-            std::vector<unsigned char> file;
-            /* fs::path stream: the exe directory is a wide Windows path, which
-             * a narrow fopen() of bp.string() cannot open when it is non-ASCII. */
-            std::ifstream bf(bp, std::ios::binary | std::ios::ate);
-            if (bf.is_open()) {
-                const std::streamoff len = bf.tellg();
-                if (len > 0) {
-                    file.resize((size_t)len);
-                    bf.seekg(0, std::ios::beg);
-                    if (!bf.read(reinterpret_cast<char*>(file.data()),
-                                 (std::streamsize)file.size()))
-                        file.clear();
-                }
-            }
-            int bw = 0, bh = 0, bc = 0;
-            unsigned char *px = file.empty() ? nullptr
-                : stbi_load_from_memory(file.data(), (int)file.size(), &bw, &bh, &bc, 4);
-            if (px) {
-                gl_renderer_set_bezel(px, bw, bh);
-                stbi_image_free(px);
-                std::fprintf(stdout, "psxrecomp: bezel artwork %dx%d from %s\n",
-                             bw, bh, bp.string().c_str());
-            } else {
-                std::fprintf(stdout, "psxrecomp: bezel artwork not loaded: %s\n",
-                             bp.string().c_str());
-            }
-        }
+        load_bezel_artwork();   /* after the GL context exists */
         if (!g_gl_active) {
             gr_set_backend(GR_BACKEND_SOFTWARE);
             gl_renderer_set_cpu_auth_dual(0);

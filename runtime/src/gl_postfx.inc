@@ -294,6 +294,9 @@ static void postfx_note_source(GLuint fbo, GLuint tex, float tex_w, float tex_h,
 static void pfx_tex_alloc(GLuint *t, int w, int h, int fmt, int nearest) {
     if (!*t) glGenTextures(1, t);
     glBindTexture(GL_TEXTURE_2D, *t);
+#if defined(PSX_GL_ES)
+    if (fmt == PFX_FMT_RGBA16F && !es_has_float_target()) fmt = PFX_FMT_RGBA8;
+#endif
     if (fmt == PFX_FMT_RGBA16F) glTexImage2D(GL_TEXTURE_2D, 0, 0x881A /*RGBA16F*/, w, h, 0, GL_RGBA, GL_FLOAT, NULL);
     else if (fmt == -1)         glTexImage2D(GL_TEXTURE_2D, 0, 0x8229 /*R8*/, w, h, 0, 0x1903 /*RED*/, GL_UNSIGNED_BYTE, NULL);
     else if (fmt == -2)         glTexImage2D(GL_TEXTURE_2D, 0, 0x822E /*R32F*/, w, h, 0, 0x1903 /*RED*/, GL_FLOAT, NULL);
@@ -426,6 +429,9 @@ static void pfx_depth_map(int k, const int r[4], int x0, int x1, int lh) {
 }
 /* Window-sized view depth from the presented surface (fresh) or the last. */
 static int pfx_depth_build(int fresh, int lw, int lh) {
+#if defined(PSX_GL_ES)
+    if (!es_has_float_target()) return 0;
+#endif
     if (!s_depth_map_prog) {
         s_depth_map_prog = build_program(PRESENT_VS,
             "#version 330\nin vec2 v_uv; out vec4 o; uniform sampler2D u_s;\n"

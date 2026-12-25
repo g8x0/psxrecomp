@@ -107,6 +107,8 @@ cmake -S . -B build-macos-x64 -G Ninja \
 ```
 The toolchain hides the host's pkg-config files from the macOS build.
 
+**Android** (64-bit ARM): see [ANDROID.md](ANDROID.md).
+
 **Any other cross build** needs a CMake toolchain file that names the target
 system, its compiler and its sysroot. Two parts are handled for you:
 
@@ -191,6 +193,7 @@ On Windows with MSVC or plain MinGW makefiles, swap `-G Ninja` for your generato
 | `PSX_STATIC_RUNTIME` | ON for MinGW Release | Self-contained exe (statically links SDL + libgcc/libstdc++) |
 | `PSX_RECOMP_UI` | OFF | Wire a downstream game's pinned recomp-ui launcher; set OFF for headless/generated builds |
 | `PSX_ENABLE_VULKAN` | **ON** | Build the experimental Vulkan renderer when the SDK tools are present (skipped if not). Pass `OFF` to exclude it outright. |
+| `PSX_GL_ES` | OFF, ON for Android | Build the OpenGL renderer for OpenGL ES 3.1 ([ANDROID.md](ANDROID.md)) |
 | `PSX_NETPLAY` | OFF | Link recomp-net + lobby; advertise full netplay UI (multiplayer titles) |
 | `PSX_SETUP_WIZARD` | OFF | Advertise first-run setup wizard + Generate & rebuild in recomp-ui |
 

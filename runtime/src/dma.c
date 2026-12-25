@@ -891,7 +891,12 @@ static uint64_t hold_host_ticks(void) {
 #ifdef _WIN32
     LARGE_INTEGER c; QueryPerformanceCounter(&c); return (uint64_t)c.QuadPart;
 #else
-    struct timespec ts; timespec_get(&ts, TIME_UTC);   /* C11; diagnostics only */
+    struct timespec ts;   /* diagnostics only */
+#if defined(__ANDROID__)
+    clock_gettime(CLOCK_REALTIME, &ts);   /* timespec_get needs API 29 */
+#else
+    timespec_get(&ts, TIME_UTC);          /* C11 */
+#endif
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 #endif
 }
