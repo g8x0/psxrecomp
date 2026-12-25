@@ -130,6 +130,9 @@
 #include <string.h>
 #include <stdatomic.h>
 #include "png_write.h"   /* png_write_rgb — present_shot readback */
+#if defined(PSX_GL_ES)
+#include "gpu_gl_es.h"
+#endif
 
 /* GL_BLEND / GL_STENCIL_TEST enable state, cached. A glIsEnabled() is a
  * round trip to the driver: with NVIDIA's threaded optimization it waits for
@@ -168,6 +171,9 @@ static inline GLboolean glcap_is_enabled(GLenum cap) {
     return (GLboolean)*c;
 }
 static inline void glcap_forget(void) { s_glcap_blend = s_glcap_stencil = -1; }
+#undef glEnable
+#undef glDisable
+#undef glIsEnabled
 #define glEnable(cap)    glcap_enable(cap)
 #define glDisable(cap)   glcap_disable(cap)
 #define glIsEnabled(cap) glcap_is_enabled(cap)
@@ -389,8 +395,13 @@ static void APIENTRY gl_bind_fb_redirect(GLenum target, GLuint fb) {
     p_glBindFramebuffer_raw(target, fb);
 }
 
+static int s_dual_source = 1;   /* a fragment may give its own blend factor (GL 3.3) */
+
 static int load_modern_gl(void) {
     int ok = 1;
+#if defined(PSX_GL_ES)
+    s_dual_source = es_has_dual_source();
+#endif
 #define LOAD(p, n) do { p = (void *)SDL_GL_GetProcAddress(n); if (!p) ok = 0; } while (0)
     LOAD(p_glCreateShader, "glCreateShader");   LOAD(p_glShaderSource, "glShaderSource");
     LOAD(p_glCompileShader, "glCompileShader"); LOAD(p_glGetShaderiv, "glGetShaderiv");
@@ -414,7 +425,9 @@ static int load_modern_gl(void) {
     LOAD(p_glBindBuffer, "glBindBuffer");        LOAD(p_glBufferData, "glBufferData");
     LOAD(p_glVertexAttribPointer, "glVertexAttribPointer");
     LOAD(p_glEnableVertexAttribArray, "glEnableVertexAttribArray");
+#if !defined(PSX_GL_ES)   /* ES names the outputs in the shader */
     LOAD(p_glBindFragDataLocationIndexed, "glBindFragDataLocationIndexed");
+#endif
     LOAD(p_glGenFramebuffers, "glGenFramebuffers"); LOAD(p_glBindFramebuffer, "glBindFramebuffer");
     LOAD(p_glDeleteFramebuffers, "glDeleteFramebuffers");
     LOAD(p_glFramebufferTexture2D, "glFramebufferTexture2D");
@@ -439,6 +452,13 @@ static int load_modern_gl(void) {
     /* Optional: only the debug presented-image ring maps pack buffers. */
     p_glMapBuffer           = (void *)SDL_GL_GetProcAddress("glMapBuffer");
     p_glUnmapBuffer         = (void *)SDL_GL_GetProcAddress("glUnmapBuffer");
+#if defined(PSX_GL_ES)
+    /* ES has the calls that time a draw only as an extension, and maps
+     * buffers by range. */
+    p_glGetQueryObjectui64v = NULL;
+    p_glQueryCounter        = NULL;
+    p_glMapBuffer           = es_map_buffer;
+#endif
     /* Optional: the present thread needs sync objects (GL 3.2). */
     p_glFenceSync           = (void *)SDL_GL_GetProcAddress("glFenceSync");
     p_glWaitSync            = (void *)SDL_GL_GetProcAddress("glWaitSync");
@@ -2012,8 +2032,33 @@ static const char *PRESENT_FS =
     "  vec3 k = clamp(floor((c * 255.0 + m[p.y * 4 + p.x]) / 8.0), 0.0, 31.0);\n" \
     "  return u_accurate != 0 ? k * (8.0 / 255.0) : k / 31.0;   /* the surface's basis */\n" \
     "}\n"
+/* A varying interpolated in screen space (the PS1's affine mapping). Where a
+ * shader has no noperspective (some OpenGL ES devices), the vertex shader
+ * multiplies it by the vertex's w, which cancels the division the GPU does,
+ * and LINEAR(v) takes the pixel's w back out. At w = 1, that is without PGXP,
+ * both factors are 1. */
+#define PSX_LINEAR_GLSL \
+    "#ifdef PSX_LINEAR_BY_W\n" \
+    "#define linear_var smooth\n" \
+    "#define LINEAR(v) ((v) * gl_FragCoord.w)\n" \
+    "#define LINEAR_OUT(v) v *= gl_Position.w\n" \
+    "#else\n" \
+    "#define linear_var noperspective\n" \
+    "#define LINEAR(v) (v)\n" \
+    "#define LINEAR_OUT(v)\n" \
+    "#endif\n"
+/* The textured program's colour and, with dual-source blending, its factor. */
+#define PSX_DUAL_OUT_GLSL \
+    "#ifndef GL_ES\n" \
+    "out vec4 frag; out vec4 blend_factor;\n" \
+    "#elif defined(PSX_DUAL_SOURCE)\n" \
+    "layout(location=0, index=0) out vec4 frag; layout(location=0, index=1) out vec4 blend_factor;\n" \
+    "#else\n" \
+    "out vec4 frag; vec4 blend_factor;\n" \
+    "#endif\n"
 static const char *GEO_VS =
     "#version 330\n"
+    PSX_LINEAR_GLSL
     "layout(location=0) in vec2 a_pos;\n"
     "layout(location=1) in vec4 a_col;\n"
     "uniform float u_shift;\n"
@@ -2022,11 +2067,11 @@ static const char *GEO_VS =
     "uniform float u_xscale; /* native-wide 2D-backdrop x-stretch; 1 canonical */\n"
     "uniform float u_xcenter;/* stretch centre in VRAM px; 0 canonical */\n"
     "uniform float u_zbias;  /* PGXP depth: relative near bias of the colour pass */\n"
-    "noperspective out vec4 v_col;\n"
+    "linear_var out vec4 v_col;\n"
     "smooth out vec3 v_col_p;   /* perspective-correct colour (PGXP, G1.14) */\n"
     "flat out int v_cp;\n"
-    "noperspective out float v_b3d;   /* bloom source: 1 on a PGXP 3D vertex */\n"
-    "noperspective out vec2 v_npos;  /* native VRAM position (dithering) */\n"
+    "linear_var out float v_b3d;   /* bloom source: 1 on a PGXP 3D vertex */\n"
+    "linear_var out vec2 v_npos;  /* native VRAM position (dithering) */\n"
     "flat out int v_dith;            /* this primitive is dither-eligible */\n"
     "void main(){\n"
     "  v_npos = a_pos;\n"
@@ -2051,19 +2096,21 @@ static const char *GEO_VS =
     "    float l = u_xcenter - h, r = u_xcenter + h;\n"
     "    if (xb < l) xb = l + (xb-l)*s; else if (xb > r) xb = r + (xb-r)*s;\n"
     "  } else xb = (xb - u_xcenter)*u_xscale + u_xcenter;\n"
-    "  gl_Position = vec4(((xb+u_shift+u_xoff)/u_xhalf - 1.0) * w, ((a_pos.y+u_shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0) * w, zn * w, w); }\n";
+    "  gl_Position = vec4(((xb+u_shift+u_xoff)/u_xhalf - 1.0) * w, ((a_pos.y+u_shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0) * w, zn * w, w);\n"
+    "  LINEAR_OUT(v_col); LINEAR_OUT(v_b3d); LINEAR_OUT(v_npos); }\n";
 static const char *GEO_FS =
     "#version 330\n"
-    "noperspective in vec4 v_col; smooth in vec3 v_col_p; flat in int v_cp; out vec4 frag;\n"
-    "noperspective in float v_b3d;\n"
+    PSX_LINEAR_GLSL
+    "linear_var in vec4 v_col; smooth in vec3 v_col_p; flat in int v_cp; out vec4 frag;\n"
+    "linear_var in float v_b3d;\n"
     "uniform int u_bcls;   /* bloom source pass (gl_postfx.inc): 0 off, 2 clear, 1 mark */\n"
     "uniform int u_badd;   /* this batch blends additively */\n"
-    "noperspective in vec2 v_npos; flat in int v_dith;\n"
+    "linear_var in vec2 v_npos; flat in int v_dith;\n"
     PSX_DITHER_GLSL
     "void main(){\n"
-    "  if (u_bcls != 0) { if (u_bcls == 1 && !(v_b3d > 0.999 || u_badd != 0)) discard; frag = vec4(0.0); return; }\n"
-    "  frag = v_cp != 0 ? vec4(v_col_p, v_col.a) : v_col;\n"
-    "  frag.rgb = psx_dither(frag.rgb, v_npos, v_dith); }\n";
+    "  if (u_bcls != 0) { if (u_bcls == 1 && !(LINEAR(v_b3d) > 0.999 || u_badd != 0)) discard; frag = vec4(0.0); return; }\n"
+    "  frag = v_cp != 0 ? vec4(v_col_p, LINEAR(v_col).a) : LINEAR(v_col);\n"
+    "  frag.rgb = psx_dither(frag.rgb, LINEAR(v_npos), v_dith); }\n";
 
 /* Textured prims: sample raw 1555 VRAM (integer), CLUT decode per depth,
  * texture window, optional bilinear, texel-0 discard, STP-split discard,
@@ -2080,6 +2127,7 @@ static const char *GEO_FS =
  * batch keys + per-pass state. */
 static const char *TEX_VS =
     "#version 330\n"
+    PSX_LINEAR_GLSL
     "layout(location=0) in vec2 a_pos;\n"
     "layout(location=1) in vec2 a_uv;\n"
     "layout(location=2) in vec4 a_col;\n"
@@ -2100,7 +2148,7 @@ static const char *TEX_VS =
     "uniform float u_xscale; /* native-wide 2D-backdrop x-stretch; 1 canonical */\n"
     "uniform float u_xcenter;/* stretch centre in VRAM px; 0 canonical */\n"
     "uniform float u_zbias;  /* PGXP depth: relative near bias of the colour pass */\n"
-    "noperspective out vec2 v_uv; noperspective out vec4 v_col;\n"
+    "linear_var out vec2 v_uv; linear_var out vec4 v_col;\n"
     "smooth out vec2 v_uv_p;  /* perspective-correct UV (used when v_persp!=0) */\n"
     "flat out int v_persp;\n"
     "flat out ivec2 v_tpage; flat out ivec2 v_clut; flat out int v_depth;\n"
@@ -2110,8 +2158,8 @@ static const char *TEX_VS =
     "flat out vec4 v_hd_source; flat out int v_hd_mode;\n"
     "flat out int v_filter;\n"
     "smooth out vec3 v_col_p; flat out int v_cp;\n"
-    "noperspective out float v_b3d;   /* bloom source: 1 on a PGXP 3D vertex */\n"
-    "noperspective out vec2 v_npos;  /* native VRAM position (dithering) */\n"
+    "linear_var out float v_b3d;   /* bloom source: 1 on a PGXP 3D vertex */\n"
+    "linear_var out vec2 v_npos;  /* native VRAM position (dithering) */\n"
     "void main(){ v_uv = a_uv; v_uv_p = a_uv; v_col = a_col; v_col_p = a_col.rgb;\n"
     "  v_npos = a_pos;\n"
     "  v_persp = (a_q > 0.0) ? 1 : 0;\n"
@@ -2145,16 +2193,18 @@ static const char *TEX_VS =
     "  if (sz > 0.5) { zn = 1.0 - 512.0 / (max(sz * (1.0 - u_zbias) - (u_zbias > 0.0 ? 48.0 : 0.0), 1.0) + 256.0); if (a_q <= 0.0 && cp > 0.5) w = sz / 1024.0; }\n"
     "  v_cp = int(cp); v_b3d = sz > 0.5 ? 1.0 : 0.0;\n"
     "  vec2 ndc = vec2((xb+u_shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+u_shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0);\n"
-    "  gl_Position = vec4(ndc * w, zn * w, w); }\n";
+    "  gl_Position = vec4(ndc * w, zn * w, w);\n"
+    "  LINEAR_OUT(v_col); LINEAR_OUT(v_b3d); LINEAR_OUT(v_npos); LINEAR_OUT(v_uv); }\n";
 static const char *TEX_FS =
     "#version 330\n"
-    "noperspective in vec2 v_uv; noperspective in vec4 v_col;\n"
+    PSX_LINEAR_GLSL
+    "linear_var in vec2 v_uv; linear_var in vec4 v_col;\n"
     "smooth in vec2 v_uv_p; flat in int v_persp;\n"
     "smooth in vec3 v_col_p; flat in int v_cp;\n"
-    "noperspective in vec2 v_npos;\n"
+    "linear_var in vec2 v_npos;\n"
     PSX_DITHER_GLSL
-    "out vec4 frag; out vec4 blend_factor;\n"
-    "noperspective in float v_b3d;\n"
+    PSX_DUAL_OUT_GLSL
+    "linear_var in float v_b3d;\n"
     "uniform int u_bcls;      /* bloom source pass (gl_postfx.inc): 0 off, 2 clear, 1 mark */\n"
     "flat in ivec2 v_tpage;   /* texture page base, VRAM px */\n"
     "flat in ivec2 v_clut;    /* CLUT base, VRAM px */\n"
@@ -2339,7 +2389,7 @@ static const char *TEX_FS =
     "  /* v_persp is 0 for every prim unless [video] perspective_texturing is on\n"
     "   * AND this prim's packet carried full GTE projection provenance, so the\n"
     "   * default is the PS1's affine (noperspective) mapping. */\n"
-    "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
+    "  vec2 uv = (v_persp != 0) ? v_uv_p : LINEAR(v_uv);\n"
     "  vec2 dx=dFdx(uv), dy=dFdy(uv);\n"
     "  vec2 uv0=uv, dx0=dx, dy0=dy;   /* the PS1 sample point (texture_lod) */\n"
     "  if (v_hd_mode == 5) {\n"
@@ -2433,21 +2483,22 @@ static const char *TEX_FS =
     "  }\n"
     "  if ((v_filter & 16) != 0 && v_hd_mode == 0) rgb = lod_sample(uv0, dx0, dy0, stp, rgb);\n"
     "  if (u_bcls != 0) {   /* 3D, or additive (modes 1 and 3) semi texels */\n"
-    "    if (u_bcls == 1 && !(v_b3d > 0.999 || ((v_semi == 2 || v_semi == 4) && stp == 1))) discard;\n"
+    "    if (u_bcls == 1 && !(LINEAR(v_b3d) > 0.999 || ((v_semi == 2 || v_semi == 4) && stp == 1))) discard;\n"
     "    if (u_bcls == 2 && v_semi != 0 && stp == 1) discard;   /* see-through: keeps what is under */\n"
     "    frag = vec4(0.0); blend_factor = vec4(0.0); return;\n"
     "  }\n"
     "  if (u_semipass == 1 && stp == 1) discard;\n"
     "  if (u_semipass == 2 && stp == 0) discard;\n"
-    "  if (v_raw == 0) rgb = clamp(rgb * (v_cp != 0 ? v_col_p : v_col.rgb) * (255.0 / 128.0), 0.0, 1.0);\n"
-    "  rgb = psx_dither(rgb, v_npos, v_dith);\n"
+    "  if (v_raw == 0) rgb = clamp(rgb * (v_cp != 0 ? v_col_p : LINEAR(v_col).rgb) * (255.0 / 128.0), 0.0, 1.0);\n"
+    "  rgb = psx_dither(rgb, LINEAR(v_npos), v_dith);\n"
     "  float dst_factor = 0.0;\n"
-    "  if (u_semimode == 4 && v_semi != 0 && stp != 0) {\n"
+    "  if (u_semimode >= 4 && v_semi != 0 && stp != 0) {\n"
     "    dst_factor = v_semi == 1 ? 0.5 : 1.0;\n"
     "    if (v_semi == 1) rgb *= 0.5; else if (v_semi == 4) rgb *= 0.25;\n"
     "  }\n"
     "  frag = vec4(rgb, (stp == 1 || u_maskset == 1) ? 1.0 : 0.0);\n"
     "  blend_factor = vec4(0.0, 0.0, 0.0, dst_factor);\n"
+    "  if (u_semimode == 5) frag.a = 1.0 - dst_factor;   /* tex_draw_mixed, first pass */\n"
     "}\n";
 
 /* Quad blit: used for CPU->VRAM upload flushes and VRAM->VRAM copies.
@@ -2522,7 +2573,14 @@ static const char *STENCIL_FS =
 
 static GLuint compile_shader(GLenum type, const char *src) {
     GLuint s = p_glCreateShader(type);
+#if defined(PSX_GL_ES)
+    static const char desktop[] = "#version 330\n";
+    const char *parts[2] = { es_shader_prefix(), src };
+    if (!strncmp(src, desktop, sizeof desktop - 1)) parts[1] += sizeof desktop - 1;
+    p_glShaderSource(s, 2, parts, NULL);
+#else
     p_glShaderSource(s, 1, &src, NULL);
+#endif
     p_glCompileShader(s);
     GLint ok = 0; p_glGetShaderiv(s, PSXGL_COMPILE_STATUS, &ok);
     if (!ok) { char log[1024]; log[0]=0; p_glGetShaderInfoLog(s, sizeof log, NULL, log);
@@ -2535,7 +2593,7 @@ static GLuint build_program_ex(const char *vs, const char *fs, int dual_source) 
     if (!v || !f) return 0;
     GLuint p = p_glCreateProgram();
     p_glAttachShader(p, v); p_glAttachShader(p, f);
-    if (dual_source) {
+    if (dual_source && p_glBindFragDataLocationIndexed) {
         p_glBindFragDataLocationIndexed(p, 0, 0, "frag");
         p_glBindFragDataLocationIndexed(p, 0, 1, "blend_factor");
     }
@@ -4060,6 +4118,36 @@ static int bcls_passes(int semi, int b3d) {
 
 #include "gl_postfx.inc"
 
+/* A painter-ordered run of opaque texels and semi-transparency modes 0/1/3
+ * (batch key 4). With dual-source blending each fragment brings its own
+ * destination factor and the run is one draw. Without it the factor travels
+ * in the alpha the first pass does not store, and a second pass stores the
+ * alpha; neither pass writes depth, so both cover the same pixels. `draw` 0
+ * only sets the state one draw needs. */
+static void tex_draw_mixed(int nverts, int tb_mask, int check, int draw) {
+    p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
+    if (tb_mask) mask_stencil_ex(1, check); else glDisable(GL_STENCIL_TEST);
+    p_glUniform1i(s_uSemipass, 0);
+    if (s_dual_source) {
+        glEnable(GL_BLEND);
+        p_glBlendFuncSeparate(GL_ONE, PSXGL_SRC1_ALPHA, GL_ONE, GL_ZERO);
+        if (draw) glDrawArrays(GL_TRIANGLES, 0, nverts);
+        return;
+    }
+    if (draw) {
+        glEnable(GL_BLEND);
+        p_glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        p_glUniform1i(s_uSemimode, 5);
+        glDrawArrays(GL_TRIANGLES, 0, nverts);
+        glDisable(GL_BLEND);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+        p_glUniform1i(s_uSemimode, 4);
+        glDrawArrays(GL_TRIANGLES, 0, nverts);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
+}
+
 /* tb_mask / check are the batch's set-mask and the mask-check state it was
  * drawn under; track_stencil lets the canonical pass record deferred stencil
  * (a replay into the high-resolution window must not touch that flag). */
@@ -4087,12 +4175,7 @@ static void tex_draw_passes_ex(int nverts, int semi, int tb_mask, int check,
          * dual-source factors, so the whole painter-ordered batch is one draw.
          * Mode 2 needs a different blend equation and stays on the conservative
          * isolated path below. */
-        glEnable(GL_BLEND);
-        p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
-        p_glBlendFuncSeparate(GL_ONE, PSXGL_SRC1_ALPHA, GL_ONE, GL_ZERO);
-        if (tb_mask) mask_stencil_ex(1, check); else glDisable(GL_STENCIL_TEST);
-        p_glUniform1i(s_uSemipass, 0);
-        glDrawArrays(GL_TRIANGLES, 0, nverts);
+        tex_draw_mixed(nverts, tb_mask, check, 1);
         if (!tb_mask && track_stencil) s_stencil_valid = 0;
     } else {
         glDisable(GL_BLEND);                           /* Pass 1: STP=0 texels (opaque) */
@@ -4117,11 +4200,7 @@ static void tex_draw_passes_ex(int nverts, int semi, int tb_mask, int check,
             mask_stencil_ex(check ? 1 : tb_mask, check);
             p_glUniform1i(s_uSemipass, check ? 2 : 0);
         } else if (!check && semi == 4) {
-            glEnable(GL_BLEND);
-            p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
-            p_glBlendFuncSeparate(GL_ONE, PSXGL_SRC1_ALPHA, GL_ONE, GL_ZERO);
-            if (tb_mask) mask_stencil_ex(1, check); else glDisable(GL_STENCIL_TEST);
-            p_glUniform1i(s_uSemipass, 0);
+            tex_draw_mixed(nverts, tb_mask, check, 0);
         } else {
             apply_psx_blend(semi);
             mask_stencil_ex(1, check);
@@ -6707,7 +6786,7 @@ static int init_gpu_raster(void) {
     /* Native-wide compositor surfaces start unallocated (lazily created when a
      * widescreen game calls wide_configure + wide_set_target). */
     for (int i = 0; i < WIDE_MAX_SURF; i++) {
-        s_wide_tex[i] = 0; s_wide_fbo[i] = 0; s_wide_base[i] = -1;
+        s_wide_tex[i] = 0; s_wide_fbo[i] = 0; s_wide_rb[i] = 0; s_wide_base[i] = -1;
         s_wide_viewed[i] = 0;
     }
     g_wide_w = 0; g_wide_off = 0; g_wide_cur = 0; g_wide_cur_base = 0;
@@ -6724,7 +6803,8 @@ static int init_gpu_raster(void) {
                 "mask-bit stencil, texture window, GPU copy/upload)\n", s_out_scale,
                 s_hiw ? " windowed" : "");
     }
-    fprintf(stdout, "psxrecomp: GL textured batching = %s\n", gl_batch_policy_name());
+    fprintf(stdout, "psxrecomp: GL textured batching = %s%s\n", gl_batch_policy_name(),
+            s_dual_source ? "" : " (no dual-source blending: two passes)");
     return 1;
 }
 
@@ -6928,6 +7008,13 @@ int gl_renderer_init_context(SDL_Window *win) {
         SDL_GL_SetSwapInterval(1);
         s_swap_interval = 1;
     }
+#if defined(PSX_GL_ES)
+    if (!es_load()) {
+        fprintf(stdout, "psxrecomp: OpenGL ES 3.1 is not available\n");
+        SDL_GL_DeleteContext(s_ctx); s_ctx = NULL;
+        return 0;
+    }
+#endif
     glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
     const char *ver = (const char *)glGetString(GL_VERSION);
     const char *gpu = (const char *)glGetString(0x1F01 /* GL_RENDERER */);
@@ -7799,9 +7886,29 @@ static const char *FB_FS =
     "  if (u_raw == 0) rgb = clamp(rgb * u_mod / 255.0 * 2.0, 0.0, 1.0);\n"
     "  frag = vec4(rgb, 1.0);\n"
     "}\n";
-static GLuint s_fb_prog = 0;
+static GLuint s_fb_prog = 0;   /* forgotten with its context (gl_renderer_restart_context) */
 static GLint  s_fb_uRect, s_fb_uSize, s_fb_uSrc, s_fb_uDstScale, s_fb_uSrcDelta,
               s_fb_uMod, s_fb_uRaw, s_fb_uAccurate;
+
+int gl_renderer_restart_context(void) {
+    GL_RT_SYNC("restart_context");
+    if (!s_ctx) return 0;
+    SDL_Window *win = s_win;
+    /* SDL may have made a context of its own in place of the lost one. */
+    SDL_GLContext given = SDL_GL_GetCurrentContext();
+    if (given == s_ctx) { given = NULL; ensure_cpu(); }
+    /* Guest state a new context starts without. */
+    const int wide_w = g_wide_w, wide_off = g_wide_off;
+    const int wide_base = g_wide_cur ? g_wide_cur_base : -1;
+    gl_renderer_shutdown();
+    s_fb_prog = 0;
+    const int ok = gl_renderer_init_context(win);
+    if (given) SDL_GL_DeleteContext(given);
+    if (!ok) return 0;
+    if (wide_w > 0) glb_wide_configure(wide_w, wide_off);
+    if (wide_base >= 0) glb_wide_set_target(wide_base);
+    return 1;
+}
 
 static int fb_prog_ready(void) {
     if (s_fb_prog) return 1;
@@ -10034,7 +10141,12 @@ static int pt_begin(void) {
         PFN_gfap gfap = (PFN_gfap)SDL_GL_GetProcAddress("glGetFramebufferAttachmentParameteriv");
         p_glBindFramebuffer_raw(PSXGL_FRAMEBUFFER, 0);
         while (glGetError() != GL_NO_ERROR) {}
-        if (gfap) gfap(PSXGL_FRAMEBUFFER, GL_BACK_LEFT, 0x8215 /* ALPHA_SIZE */, &a);
+#if defined(PSX_GL_ES)
+        const GLenum window_color = GL_BACK;
+#else
+        const GLenum window_color = GL_BACK_LEFT;
+#endif
+        if (gfap) gfap(PSXGL_FRAMEBUFFER, window_color, 0x8215 /* ALPHA_SIZE */, &a);
         if (glGetError() != GL_NO_ERROR) a = 8;
         s_pt_format = a > 0 ? GL_RGBA8 : GL_RGB8;
     }

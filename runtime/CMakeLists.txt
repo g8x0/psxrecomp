@@ -53,6 +53,9 @@ if(BUILD_TESTING)
         target_link_libraries(host_session_nonce_test PRIVATE bcrypt)
     endif()
     add_test(NAME host_session_nonce_test COMMAND host_session_nonce_test)
+    add_executable(psx_fiber_test tests/test_psx_fiber.c src/psx_fiber.c)
+    target_include_directories(psx_fiber_test PRIVATE include)
+    add_test(NAME psx_fiber_test COMMAND psx_fiber_test)
     add_executable(netplay_host_gate_test tests/test_netplay_host_gate.c
         src/netplay_host_gate.c src/netplay_host_profile.c src/psx_sha256.c)
     target_include_directories(netplay_host_gate_test PRIVATE include)
@@ -1011,6 +1014,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-dithering-results")
         set_tests_properties(gl_dithering_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+        # The app left the screen and the driver dropped the GL context: VRAM,
+        # scale and native-wide survive and the scene draws the same again.
+        add_test(NAME gl_context_restart_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_render_thread.py" --single
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_context_restart.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "${_gl_scale_sdl_inc}"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-context-restart-results")
+        set_tests_properties(gl_context_restart_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
         # [video] smooth_motion: a draw list drawn again equals the native
         # picture, a named quad is half way at the midpoint, guest VRAM is the

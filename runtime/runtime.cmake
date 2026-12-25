@@ -9,6 +9,7 @@ if(NOT DEFINED PSXRECOMP_ROOT)
 endif()
 file(TO_CMAKE_PATH "${PSXRECOMP_ROOT}" PSXRECOMP_ROOT)
 
+include("${PSXRECOMP_ROOT}/cmake/psx_zlib.cmake")
 include("${PSXRECOMP_ROOT}/cmake/SharedCoreIntegration.cmake")
 include("${PSXRECOMP_ROOT}/cmake/psx_board.cmake")
 
@@ -427,6 +428,12 @@ option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" OFF)
 # On-screen messages (save states, volume bar, disc...) in a build without the
 # launcher. They use the runtime's own font. Launcher builds always have them.
 option(PSX_HOST_OSD "Draw on-screen messages in builds without the launcher" OFF)
+# The OpenGL renderer on OpenGL ES 3.1 instead of desktop OpenGL 3.3
+# (gpu_gl_es.h). Android has no other; elsewhere it is for testing.
+option(PSX_GL_ES "Build the OpenGL renderer for OpenGL ES 3.1" OFF)
+if(ANDROID)
+    set(PSX_GL_ES ON)
+endif()
 option(PSX_SHELLWIN_INTERP "Default the shell-window dirty-RAM interpreter to ON ( BIOS without shell seeds )" OFF)
 set(RECOMP_UI_ROOT "" CACHE PATH
     "Path to recomp-ui; empty = <game>/recomp-ui")
@@ -445,6 +452,7 @@ endif()
 set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/main.cpp
     ${PSXRECOMP_ROOT}/runtime/src/psx_window_icon.cpp
+    ${PSXRECOMP_ROOT}/runtime/src/host_android.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_sdl_audio.cpp
     ${PSXRECOMP_ROOT}/runtime/src/psx_stick.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_jogcon_ffb_sdl.cpp
@@ -1075,115 +1083,6 @@ if(NOT PSXRECOMP_SKIP_BIOS_STALE_CHECK AND _psxrt_bios_linked)
     endif()
 endif()
 
-# zlib for boot_state v4. System packages first; otherwise FetchContent a pinned
-# release so portable Windows cmake-clang-v1 setups can configure without MSYS2.
-option(PSX_ZLIB_FETCH
-    "Fetch zlib when no system ZLIB package is found"
-    ON)
-function(psxrecomp_ensure_zlib)
-    if(TARGET ZLIB::ZLIB)
-        return()
-    endif()
-    # Prefer pack zlib via ZLIB_ROOT — deps/ (1.0.9+) then legacy pack root.
-    # Never use CMAKE_PREFIX_PATH=pack on Windows llvm-mingw (libc++ clash).
-    if(NOT ZLIB_ROOT)
-        foreach(_psx_tc_pfx IN LISTS _PSX_TOOLCHAIN_PREFIX_HINTS)
-            foreach(_psx_z_root IN ITEMS "${_psx_tc_pfx}/deps" "${_psx_tc_pfx}")
-                if(EXISTS "${_psx_z_root}/include/zlib.h" AND
-                   (EXISTS "${_psx_z_root}/lib/libz.a" OR
-                    EXISTS "${_psx_z_root}/lib/zlib.lib"))
-                    set(ZLIB_ROOT "${_psx_z_root}")
-                    break()
-                endif()
-            endforeach()
-            if(ZLIB_ROOT)
-                break()
-            endif()
-        endforeach()
-    endif()
-    # PSX_STATIC_RUNTIME promises no non-system DLL imports. MSYS2's
-    # ZLIB::ZLIB is usually shared (zlib1.dll); find_package would leave
-    # that import in the host even with -static-libgcc.
-    set(_psx_zlib_saved_suffixes "")
-    if(PSX_STATIC_RUNTIME)
-        set(ZLIB_USE_STATIC_LIBS ON)
-        if(MINGW)
-            set(_psx_zlib_saved_suffixes "${CMAKE_FIND_LIBRARY_SUFFIXES}")
-            set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
-            # A kept Debug tree may already cache MSYS2's DLL import library.
-            # FindZLIB otherwise reuses it despite the new static preference.
-            foreach(_psx_zlib_cache ZLIB_LIBRARY_RELEASE ZLIB_LIBRARY_DEBUG)
-                if("${${_psx_zlib_cache}}" MATCHES "\\.dll\\.a$")
-                    unset(${_psx_zlib_cache} CACHE)
-                    unset(${_psx_zlib_cache})
-                endif()
-            endforeach()
-        endif()
-    endif()
-    find_package(ZLIB QUIET)
-    if(NOT "${_psx_zlib_saved_suffixes}" STREQUAL "")
-        set(CMAKE_FIND_LIBRARY_SUFFIXES "${_psx_zlib_saved_suffixes}")
-    endif()
-    if(TARGET ZLIB::ZLIB)
-        if(PSX_STATIC_RUNTIME)
-            message(STATUS "psxrecomp: ZLIB static (PSX_STATIC_RUNTIME)")
-        endif()
-        return()
-    endif()
-    if(NOT PSX_ZLIB_FETCH)
-        message(FATAL_ERROR
-            "ZLIB was not found. On Windows, use a cmake-clang-v1 pack that "
-            "ships deps/include/zlib.h + deps/lib/libz.a (sets ZLIB_ROOT), or "
-            "install zlib-devel / mingw-w64-zlib, or configure with "
-            "-DPSX_ZLIB_FETCH=ON.")
-    endif()
-    message(STATUS
-        "psxrecomp: ZLIB not in ZLIB_ROOT / system paths; "
-        "fetching zlib 1.3.1 (prefer a toolchain pack that bundles it)")
-    include(FetchContent)
-    set(_psx_zlib_timestamp_args "")
-    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
-        list(APPEND _psx_zlib_timestamp_args DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-    endif()
-    psxrecomp_dependency_source_dir(psx_zlib
-        ENV PSX_ZLIB_SOURCE_DIR
-        OUT _psx_zlib_src)
-    psxrecomp_dependency_archive(psx_zlib
-        SOURCE_DIR "${_psx_zlib_src}"
-        OUT_URL _psx_zlib_url OUT_HASH _psx_zlib_hash)
-    FetchContent_Declare(psx_zlib
-        URL
-            "${_psx_zlib_url}"
-        URL_HASH
-            "${_psx_zlib_hash}"
-        ${_psx_zlib_timestamp_args})
-    FetchContent_MakeAvailable(psx_zlib)
-    # madler/zlib builds zlibstatic even when a shared zlib target exists.
-    # Prefer static when PSX_STATIC_RUNTIME so the host does not import zlib1.dll.
-    if(PSX_STATIC_RUNTIME AND TARGET zlibstatic AND NOT TARGET ZLIB::ZLIB)
-        add_library(ZLIB::ZLIB ALIAS zlibstatic)
-        message(STATUS "psxrecomp: ZLIB via FetchContent (zlibstatic)")
-        return()
-    endif()
-    if(TARGET ZLIB::ZLIB)
-        message(STATUS "psxrecomp: ZLIB via FetchContent (ZLIB::ZLIB)")
-        return()
-    endif()
-    if(TARGET zlibstatic)
-        add_library(ZLIB::ZLIB ALIAS zlibstatic)
-        message(STATUS "psxrecomp: ZLIB via FetchContent (zlibstatic)")
-        return()
-    endif()
-    if(TARGET zlib)
-        add_library(ZLIB::ZLIB ALIAS zlib)
-        message(STATUS "psxrecomp: ZLIB via FetchContent (zlib)")
-        return()
-    endif()
-    message(FATAL_ERROR
-        "Fetched zlib but no linkable target was produced "
-        "(expected zlibstatic or zlib).")
-endfunction()
-
 # ---------------------------------------------------------------------------
 # Mod catalog staging -- THE FRAMEWORK OWNS THE LAYOUT
 # ---------------------------------------------------------------------------
@@ -1583,7 +1482,7 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
     # a sub-id of its package's plugin) is dead code that fails silently.
     # Audits the AUTHORED trees, so developer packages a release catalog
     # strips still count as declarations.
-    if(BUILD_TESTING)
+    if(BUILD_TESTING AND NOT ANDROID)
         set(_audit_roots "${PSXRECOMP_ROOT}/mods/builtin")
         if(NOT preloaded_dir STREQUAL "" AND NOT preloaded_dir STREQUAL "NONE"
            AND IS_DIRECTORY "${preloaded_dir}")
@@ -1936,12 +1835,19 @@ function(psxrecomp_add_runtime_target target)
         list(APPEND PSXRT_EXCLUDE_BUILTIN_MODS psx.integration.debug-server)
         list(REMOVE_DUPLICATES PSXRT_EXCLUDE_BUILTIN_MODS)
     endif()
-    add_executable(${target}
+    set(_psxrt_sources
         ${PSXRECOMP_RUNTIME_SOURCES}
         ${mode_source}
         ${generated_sources}
         ${PSXRT_EXTRAS_SOURCES}
     )
+    if(ANDROID)
+        # The app's SDLActivity loads the game as a library (docs/ANDROID.md).
+        add_library(${target} SHARED ${_psxrt_sources})
+        target_link_libraries(${target} PRIVATE log android)
+    else()
+        add_executable(${target} ${_psxrt_sources})
+    endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # These runtime adapters use the legacy header-only fmt copy. Its
         # compile-time parser forms an end-iterator reference, rejected by
@@ -2125,6 +2031,10 @@ function(psxrecomp_add_runtime_target target)
         set(_psxrt_overlay_flavor 2)
     else()
         set(_psxrt_overlay_flavor 0)
+    endif()
+    if(ANDROID AND NOT PSXRT_ORACLE)
+        # SDLActivity loads libmain.so unless the app names another library.
+        set(_psxrt_exe_name "main")
     endif()
     set_target_properties(${target} PROPERTIES OUTPUT_NAME "${_psxrt_exe_name}")
 
@@ -2546,6 +2456,9 @@ function(psxrecomp_add_runtime_target target)
     if(PSX_SHELLWIN_INTERP)
         target_compile_definitions(${target} PRIVATE PSX_SHELLWIN_INTERP_DEFAULT=1)
     endif()
+    if(PSX_GL_ES)
+        target_compile_definitions(${target} PRIVATE PSX_GL_ES=1)
+    endif()
     if(PSX_GL_BATCH_IMPL STREQUAL "HLE")
         target_compile_definitions(${target} PRIVATE PSX_GL_BATCH_HLE=1)
     endif()
@@ -2775,11 +2688,14 @@ function(psxrecomp_add_runtime_target target)
         # legacy libGL.so / glx.h (Steam Deck), yet never creates that target —
         # which then fails at generate time. recomp_resolve_gl() picks whatever
         # the host actually has; see recomp-ui/cmake/recomp_gl.cmake.
-        if(NOT COMMAND recomp_resolve_gl
+        if(ANDROID)
+            # OpenGL ES entry points are loaded at run time (gpu_gl_es.h).
+        elseif(NOT COMMAND recomp_resolve_gl
            AND RECOMP_UI_ROOT AND EXISTS "${RECOMP_UI_ROOT}/cmake/recomp_gl.cmake")
             include("${RECOMP_UI_ROOT}/cmake/recomp_gl.cmake")
         endif()
-        if(COMMAND recomp_resolve_gl)
+        if(ANDROID)
+        elseif(COMMAND recomp_resolve_gl)
             recomp_resolve_gl(_psx_gl_target)
             target_link_libraries(${target} PRIVATE ${_psx_gl_target})
         else()

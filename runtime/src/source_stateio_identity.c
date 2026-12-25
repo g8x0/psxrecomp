@@ -5,6 +5,7 @@
 #include "source_stateio_identity.h"
 #include "source_tas_stateio.h"   /* env allow-list and collection */
 #include "psx_sha256.h"
+#include "host_android.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +61,8 @@ int source_stateio_exe_sha256(char out[65]) {
 #elif defined(__APPLE__)
     uint32_t n = (uint32_t)sizeof path;
     if (_NSGetExecutablePath(path, &n) != 0) { out[0] = '\0'; return 0; }
+#elif defined(__ANDROID__)
+    if (!psx_android_program_file(path, sizeof path)) { out[0] = '\0'; return 0; }
 #else
     ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
     if (n <= 0 || (size_t)n >= sizeof path) { out[0] = '\0'; return 0; }

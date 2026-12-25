@@ -1,5 +1,6 @@
 #include "host_executable_identity.h"
 #include "psx_sha256_file.h"
+#include "host_android.h"
 #include <array>
 #include <cstring>
 #include <filesystem>
@@ -34,6 +35,10 @@ bool image_digest(uint8_t out[32]) {
         if (path.size()>=32768) return false;
         path.resize(path.size()*2);
     }
+#elif defined(__ANDROID__)
+    char path[4096];
+    return psx_android_program_file(path,sizeof path)&&
+        psx_sha256_file(std::filesystem::path(path),out)==PsxFileHashResult::Ok;
 #elif defined(__linux__)
     // Open this procfs anchor directly: resolving its symlink to a pathname
     // would hash a replacement if the executable was renamed/unlinked.

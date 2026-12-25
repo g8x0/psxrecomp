@@ -12207,6 +12207,16 @@ static void handle_gl_coh_ring(int id, const char *json)
     free(buf);
 }
 
+/* Throw the GL context away and make it again, as when a phone's driver lost it
+ * while the app was off the screen (docs/ANDROID.md). */
+static void handle_gl_restart_context(int id, const char *json)
+{
+    extern int psx_frontend_rebuild_graphics(void);
+    (void)json;
+    if (psx_frontend_rebuild_graphics()) send_ok(id);
+    else send_err(id, "no graphics context");
+}
+
 /* GL present ring: every SwapWindow with path, source rect, letterbox rect,
  * glGetError, wall-clock ms and the backbuffer centre pixel sampled right
  * before the swap. Always-on capture; this just reads a window.
@@ -18109,6 +18119,7 @@ static const CmdEntry s_commands[] = {
     { "bloom",             handle_bloom },
     { "dithering",         handle_dithering },
     { "gl_ws_ablate",      handle_gl_ws_ablate },
+    { "gl_restart_context", handle_gl_restart_context },
     { "gl_interp",         handle_gl_interp },
     { "render_pass_stats", handle_render_pass_stats },
     { "openxr_stats", handle_openxr_stats },

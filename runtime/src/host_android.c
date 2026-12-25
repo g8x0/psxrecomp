@@ -1,0 +1,160 @@
+/* host_android.c: the runtime as an Android app's library (host_android.h). */
+#include "host_android.h"
+
+#if defined(__ANDROID__)
+
+#include <android/log.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <unistd.h>
+
+#include "psx_fiber.h"
+
+#define LOG_TAG "psxrecomp"
+
+#define GAME_STACK  (64u << 20)   /* as the Windows builds */
+#define FIBER_STACK (32u << 20)   /* 1 MB for each guest thread (traps.c) */
+
+struct game_call {
+    int (*game)(int, char **);
+    int argc;
+    char **argv;
+    int result;
+};
+
+/* The memory stays this function's, below its frame and above the game's. */
+static __attribute__((noinline)) void *game_thread(void *arg) {
+    struct game_call *call = (struct game_call *)arg;
+    char fibers[FIBER_STACK];
+    psx_fiber_use_stack_memory(fibers, sizeof fibers);
+    call->result = call->game(call->argc, call->argv);
+    __asm__ volatile("" : : "r"(fibers) : "memory");
+    return NULL;
+}
+
+int psx_android_run(int (*game)(int argc, char **argv), int argc, char **argv) {
+    struct game_call call = { game, argc, argv, 1 };
+    pthread_attr_t attr;
+    pthread_t thread;
+    int failed;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, (size_t)GAME_STACK + FIBER_STACK);
+    failed = pthread_create(&thread, &attr, game_thread, &call);
+    pthread_attr_destroy(&attr);
+    if (failed) {
+        __android_log_write(ANDROID_LOG_ERROR, LOG_TAG, "not enough memory to start the game");
+        return 1;
+    }
+    pthread_join(thread, NULL);
+    return call.result;
+}
+
+/* Android sends an app's stdout and stderr nowhere. Hand each line to the
+ * system log instead, where the desktop builds' messages can be read. */
+static void *log_thread(void *arg) {
+    const int fd = (int)(intptr_t)arg;
+    char line[1024];
+    size_t used = 0;
+    for (;;) {
+        const ssize_t got = read(fd, line + used, sizeof line - 1 - used);
+        size_t start = 0;
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;
+        used += (size_t)got;
+        for (size_t i = 0; i < used; ++i) {
+            if (line[i] != '\n') continue;
+            line[i] = '\0';
+            if (i > start) __android_log_write(ANDROID_LOG_INFO, LOG_TAG, line + start);
+            start = i + 1;
+        }
+        used -= start;
+        memmove(line, line + start, used);
+        if (used == sizeof line - 1) {   /* one very long line: send it in parts */
+            line[used] = '\0';
+            __android_log_write(ANDROID_LOG_INFO, LOG_TAG, line);
+            used = 0;
+        }
+    }
+    close(fd);
+    return NULL;
+}
+
+void psx_android_log_start(void) {
+    static int started;
+    int fds[2];
+    pthread_t thread;
+    if (started) return;
+    started = 1;
+    if (pipe(fds) != 0) return;
+    if (pthread_create(&thread, NULL, log_thread, (void *)(intptr_t)fds[0]) != 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return;
+    }
+    pthread_detach(thread);
+    fflush(stdout);
+    fflush(stderr);
+    dup2(fds[1], STDOUT_FILENO);
+    dup2(fds[1], STDERR_FILENO);
+    close(fds[1]);
+}
+
+static void (*s_background)(void);
+static void (*s_foreground)(int);
+static atomic_int s_away, s_context_lost;
+
+/* SDL calls this inside SDL_PumpEvents, before it puts the GL context away
+ * and after it has it back. */
+static bool SDLCALL lifecycle_event(void *user, SDL_Event *event) {
+    (void)user;
+    switch (event->type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        if (s_background) s_background();
+        s_away = 1;
+        break;
+    case SDL_EVENT_RENDER_DEVICE_RESET:
+        s_context_lost = 1;
+        break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        if (s_away && s_foreground) s_foreground(s_context_lost);
+        s_away = s_context_lost = 0;
+        break;
+    case SDL_EVENT_QUIT:          /* closed while away */
+    case SDL_EVENT_TERMINATING:
+        s_away = 0;
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
+void psx_android_lifecycle(void (*background)(void), void (*foreground)(int context_lost)) {
+    s_background = background;
+    s_foreground = foreground;
+    SDL_AddEventWatch(lifecycle_event, NULL);
+}
+
+void psx_android_pump_events(void) {
+    do SDL_PumpEvents(); while (s_away);   /* waits in SDL, not here */
+}
+
+int psx_android_poll_event(SDL_Event *event) {
+    const int got = SDL_PollEvent(event) ? 1 : 0;
+    if (s_away) psx_android_pump_events();
+    return got;
+}
+
+/* A library cannot start its process again; the app can, and ends this one.
+ * The message reaches it on another thread, so give it time before the caller
+ * exits. */
+void psx_android_request_restart(void) {
+    if (SDL_SendAndroidMessage(PSX_ANDROID_MESSAGE_RESTART, 0)) SDL_Delay(5000);
+    __android_log_write(ANDROID_LOG_WARN, LOG_TAG, "the app did not restart the game");
+}
+
+#else
+typedef int psx_host_android_unused;   /* a file with no declaration is not ISO C */
+#endif

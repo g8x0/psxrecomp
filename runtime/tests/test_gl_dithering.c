@@ -119,6 +119,7 @@ static double region_mean(const uint16_t *v, int r) {
     return (double)s / n;
 }
 
+#ifndef PSX_TEST_SCENE_ONLY   /* test_gl_context_restart.c draws the same scene */
 int main(void) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SKIP no video\n"); return 77; }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -211,3 +212,4 @@ int main(void) {
     gl_renderer_shutdown(); SDL_DestroyWindow(win); SDL_Quit();
     return failures ? 1 : 0;
 }
+#endif
