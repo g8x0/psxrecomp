@@ -65,6 +65,20 @@ static void assert_refused_untouched(uint8_t *image,size_t len,CPUState *cpu) {
     assert(a_reads==old_a_reads && b_reads==old_b_reads && observers==old_observers);
 }
 
+static int refused_because(const uint8_t *image,size_t len,const char *want) {
+    char reason[160],shown[64]="";
+    assert(!boot_state_check_buffer(image,len,123,0x801b0000,reason,sizeof reason));
+    /* Compare the names of the parts; the values depend on the build. */
+    for(const char *p=reason;*p;) {
+        const size_t name=strcspn(p,"=,");
+        if(shown[0])strcat(shown,",");
+        strncat(shown,p,name);
+        p+=strcspn(p,",");if(*p)++p;
+    }
+    if(strcmp(shown,want))printf("refused because '%s', expected '%s'\n",reason,want);
+    return !strcmp(shown,want);
+}
+
 int main(void) {
     const PSXModSnapshotProvider a={1,a_bytes,a_write,a_validate,a_read,ready};
     const PSXModSnapshotProvider b={3,b_bytes,b_write,b_validate,b_read,NULL};
@@ -111,7 +125,18 @@ int main(void) {
     assert(psx_mod_register_snapshot_provider("test.a",&a));
     assert(psx_mod_register_snapshot_loaded_observer("test.a",observe));
     assert(psx_mod_register_snapshot_loaded_observer("test.b",observe));
+    /* The reason names only what differs: another build, other providers, both. */
+    const char *unknown="enhancement_memory_layout_or_execution_profile_or_host_provider";
+    const uint32_t own=test_u32(legacy+32);
+    u32(legacy+32,own^0x12345678u);
+    assert(refused_because(legacy,legacy_len,"execution_profile"));
+    assert(refused_because(legacy,BOOT_STATE_HEADER_WIRE_BYTES,unknown));
+    u32(legacy+32,own);
     packages_active=1; restoring_cpu=&cpu;
+    assert(refused_because(legacy,legacy_len,"host_provider"));
+    u32(legacy+32,own^0x12345678u);
+    assert(refused_because(legacy,legacy_len,"execution_profile,host_provider"));
+    u32(legacy+32,own);
     assert_refused_untouched(legacy,legacy_len,&cpu);
     /* Even a forged current cookie cannot make an incomplete legacy state
      * acceptable to an enabled provider set. */
@@ -179,6 +204,7 @@ int main(void) {
         }
         assert_refused_untouched(broken,len,&cpu);
         packages_active=0;
+        assert(refused_because(saved,len,"host_provider")); /* Raw and zlib. */
         memcpy(broken,saved,len); u32(broken+32,boot_state_layout_cookie());
         assert_refused_untouched(broken,len,&cpu); /* Unknown/disabled providers. */
         packages_active=1;

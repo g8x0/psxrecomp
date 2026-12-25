@@ -102,6 +102,13 @@ int psx_mod_memory_snapshot_read(const uint8_t* data, uint32_t size);
 /* 1 iff psx_mod_memory_snapshot_read would accept the section; mutates nothing. */
 int psx_mod_memory_snapshot_validate(const uint8_t* data, uint32_t size);
 uint32_t psx_mod_memory_layout_cookie(void);
+/* The value above for a layout with these allocated byte counts, live or saved.
+ * A compatibility guard, not a cryptographic identity. */
+static inline uint32_t psx_mod_memory_layout_cookie_for(uint32_t cpu_bytes,
+                                                        uint32_t dma_bytes) {
+    if (!cpu_bytes && !dma_bytes) return 0u;
+    return 0x4D4F4402u ^ (cpu_bytes * 16777619u) ^ dma_bytes;
+}
 
 #ifdef __cplusplus
 }

@@ -74,6 +74,31 @@ with an artifact but no matching checksum is incomplete.
    selected pairs and run `sha256sum -c ./*.sha256` in their directory. A
    missing sidecar or failed checksum blocks publication.
 
+## Save states from an older release
+
+A save state loads only in a build that runs the guest the same way. The build's
+identity covers the text of many toolkit sources and the generated code, so most
+toolkit updates change it, even when the edit looks harmless. Memory cards are
+not affected.
+
+Compare `"identity"` in the `.execution.json` beside the old and the new program.
+If it differs, older save states do not load: say so in the release notes, and
+tell players to save to the memory card before they update. If it is the same,
+try one old state, because mods and enabled enhancements count too.
+
+A refused state changes nothing in the running game. The log says what differs:
+
+| In the log | What differs |
+| --- | --- |
+| `execution_profile=` | the build's identity (its first eight digits) |
+| `enhancement_memory=` | the extra memory that mods or enhancements use |
+| `host_provider=` | the mods or systems that keep their own data in the state |
+| `main_ram=` | 2 MiB or 8 MiB of main memory |
+| `codegen_hash=`, `abi_tag=`, `codegen_ver=` | the compiled code's format |
+
+`savestate_slot_compatible()` (`savestate.h`) gives the same text for one slot, so
+a menu can mark old states before the player picks one.
+
 ## What the command does
 
 Any failure ends with `PACKAGING FAILED: <reason>` and a non-zero exit code.

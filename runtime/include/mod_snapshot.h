@@ -74,6 +74,10 @@ uint32_t psx_mod_snapshot_layout_cookie(void);
 /* Accept the current layout or a known legacy stateless-guard subset only.
  * Exact mutable-provider IDs, schemas and payloads are still prevalidated. */
 int psx_mod_snapshot_layout_cookie_matches(uint32_t cookie);
+/* The layout cookie of the providers named in a saved host section, whether or
+ * not this build knows them. Returns 0 if the section is malformed. */
+int psx_mod_snapshot_saved_layout_cookie(const uint8_t *data, uint32_t len,
+                                         uint32_t *cookie);
 int psx_mod_snapshot_validate(const uint8_t *data, uint32_t len);
 void psx_mod_snapshot_read(const uint8_t *data, uint32_t len);
 

@@ -152,6 +152,17 @@ int psx_mod_snapshot_ready(void) {
     return 1;
 }
 
+/* One provider's ID, with its ending zero, and schema version. */
+static uint32_t layout_hash(uint32_t hash, const char *id, uint32_t id_len,
+                            uint32_t version) {
+    for (uint32_t i = 0; i < id_len; ++i)
+        hash = (hash ^ (uint8_t)id[i]) * 16777619u;
+    hash *= 16777619u;
+    for (uint32_t b = 0; b < 4u; ++b)
+        hash = (hash ^ (uint8_t)(version >> (b * 8u))) * 16777619u;
+    return hash;
+}
+
 static uint32_t layout_cookie(uint32_t legacy_mask) {
     uint32_t hash = 2166136261u, count = 0, legacy_bit = 0;
     for (uint32_t i = 0; i < s_registry_count; ++i) {
@@ -161,10 +172,8 @@ static uint32_t layout_cookie(uint32_t legacy_mask) {
             if (!(legacy_mask & (1u << legacy_bit++))) continue;
         } else if (!registration_active(entry)) continue;
         ++count;
-        const char *id = entry->id;
-        do { hash = (hash ^ (uint8_t)*id) * 16777619u; } while (*id++);
-        for (uint32_t b = 0; b < 4u; ++b)
-            hash = (hash ^ (uint8_t)(entry->provider.version >> (b * 8u))) * 16777619u;
+        hash = layout_hash(hash, entry->id, (uint32_t)strlen(entry->id),
+                           entry->provider.version);
     }
     /* Zero is reserved for no providers. Exact IDs/schemas are checked too. */
     return count ? (hash ? hash : 1u) : 0u;
@@ -176,6 +185,31 @@ int psx_mod_snapshot_layout_cookie_matches(uint32_t cookie) {
     for (uint32_t mask = 0; mask < (1u << s_legacy_guards); ++mask)
         if (layout_cookie(mask) == cookie) return 1;
     return 0;
+}
+
+int psx_mod_snapshot_saved_layout_cookie(const uint8_t *data, uint32_t len,
+                                         uint32_t *cookie) {
+    uint32_t hash = 2166136261u, magic, version, count, reserved;
+    PstR r;
+    if (!data || !cookie || len < SNAPSHOT_HEADER_BYTES) return 0;
+    pst_r_init(&r, data, len);
+    if (!pst_r_u32(&r, &magic) || !pst_r_u32(&r, &version) ||
+        !pst_r_u32(&r, &count) || !pst_r_u32(&r, &reserved) ||
+        magic != SNAPSHOT_MAGIC || version != SNAPSHOT_VERSION ||
+        !count || count > SNAPSHOT_MAX_PROVIDERS) return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t schema, id_len, payload_len;
+        if (!pst_r_u32(&r, &schema) || !pst_r_u32(&r, &id_len) ||
+            !pst_r_u32(&r, &payload_len) || !id_len || id_len > SNAPSHOT_MAX_ID ||
+            (size_t)(r.end - r.p) < id_len ||
+            (size_t)(r.end - r.p) - id_len < payload_len) return 0;
+        hash = layout_hash(hash, (const char *)r.p, id_len, schema);
+        r.p += id_len;
+        r.p += payload_len;
+    }
+    if (r.p != r.end) return 0;
+    *cookie = hash ? hash : 1u;
+    return 1;
 }
 
 /* Framing and exact mutable enabled-set/schema checks precede every validator.

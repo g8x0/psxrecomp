@@ -37,6 +37,14 @@ library, as for a release ([COMPILING_OVERLAYS.md](COMPILING_OVERLAYS.md)).
 - **Arguments.** `SDLActivity.getArguments()` returns the usual options, for
   example `--data-dir <folder>` and `--disc <file>`. Both must be real paths: a
   `content://` address does not work. See [DATA_FOLDER.md](DATA_FOLDER.md).
+- **Before the activity.** Some app frameworks load `libmain.so` as soon as the
+  process starts (.NET for Android does this with every library that has
+  `JNI_OnLoad`). Static initialisers then run before the activity can set an
+  environment variable or pass `--data-dir`. The runtime reads both in `main`, so
+  it is not affected. Title code must not look for the data folder in a static
+  initialiser either. If it has to, set `RECOMP_DATA_DIR` in a `ContentProvider`
+  in the game's process with a high `initOrder`, which runs before the libraries
+  are loaded.
 - **Restart from the menu.** A library cannot start its process again. After
   everything is saved, `SDLActivity.onUnhandledMessage(0x8001, 0)` is called. The
   app starts the game activity again and ends this process. If nothing happens

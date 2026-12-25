@@ -1353,6 +1353,117 @@ static void boot_state_append_reason(char* reason, size_t reason_cap,
     snprintf(reason + n, reason_cap - n, "%s", part);
 }
 
+/* The first `want` bytes of a section, inflated if needed (malloc'd, or NULL). */
+static uint8_t* boot_state_section_head(const uint8_t* payload, size_t len,
+                                        int compressed, uint32_t want) {
+    uint8_t* out;
+    z_stream z;
+    int rc;
+    if (!want || (!compressed && len < want) || !(out = (uint8_t*)malloc(want)))
+        return NULL;
+    if (!compressed) {
+        memcpy(out, payload, want);
+        return out;
+    }
+    memset(&z, 0, sizeof(z));
+    if (inflateInit(&z) != Z_OK) { free(out); return NULL; }
+    z.next_in = (Bytef*)payload;
+    z.avail_in = (uInt)len;
+    z.next_out = out;
+    z.avail_out = want;
+    rc = inflate(&z, Z_SYNC_FLUSH);
+    inflateEnd(&z);
+    if ((rc != Z_OK && rc != Z_STREAM_END) || z.avail_out) { free(out); return NULL; }
+    return out;
+}
+
+/* Say which parts of the header's layout cookie differ. It is one XOR of four
+ * values; the sections give three of them back, and the fourth follows. Returns
+ * 0 when they cannot be read: a damaged file, or only its header was passed. */
+static int boot_state_explain_layout(const uint8_t* file, size_t file_len,
+                                     const BootStateHeader* h,
+                                     char* reason, size_t reason_cap) {
+    const uint8_t* cur = file + BOOT_STATE_HEADER_WIRE_BYTES;
+    const uint8_t* const end = file + file_len;
+    const uint32_t now_memory = psx_mod_memory_layout_cookie();
+    uint32_t ram_bytes = 0, memory = 0, host = 0, execution;
+    char part[96];
+
+    if (h->section_count > BOOT_STATE_MAX_SECTIONS) return 0;
+    for (uint32_t i = 0; i < h->section_count; i++) {
+        PstR r;
+        uint32_t tag, flags, raw_len;
+        uint64_t len;
+        const uint8_t* payload;
+        uint8_t* head;
+        int ok = 1;
+        if ((size_t)(end - cur) < 16u) return 0;
+        pst_r_init(&r, cur, 16);
+        if (!pst_r_u32(&r, &tag) || !pst_r_u32(&r, &flags) || !pst_r_u64(&r, &len))
+            return 0;
+        cur += 16;
+        if (len > 64u * 1024u * 1024u || (uint64_t)(end - cur) < len) return 0;
+        payload = cur;
+        cur += (size_t)len;
+        if (tag != BS_SEC_RAM && tag != BS_SEC_MODMEM && tag != BS_SEC_MOD_HOST)
+            continue;
+        raw_len = (uint32_t)len;
+        if (flags == BOOT_STATE_SEC_ZLIB) {
+            if (len < 4u) return 0;
+            pst_r_init(&r, payload, 4);
+            if (!pst_r_u32(&r, &raw_len) || raw_len > 64u * 1024u * 1024u) return 0;
+            payload += 4;
+            len -= 4u;
+        } else if (flags) {
+            return 0;
+        }
+        if (tag == BS_SEC_RAM) { ram_bytes = raw_len; continue; }
+        if (raw_len < 16u) return 0;
+        head = boot_state_section_head(payload, (size_t)len,
+                                       flags == BOOT_STATE_SEC_ZLIB,
+                                       tag == BS_SEC_MODMEM ? 16u : raw_len);
+        if (!head) return 0;
+        if (tag == BS_SEC_MOD_HOST) {
+            ok = psx_mod_snapshot_saved_layout_cookie(head, raw_len, &host);
+        } else {
+            uint32_t version, base, cpu_bytes, dma_bytes;
+            pst_r_init(&r, head, 16);
+            ok = pst_r_u32(&r, &version) && pst_r_u32(&r, &base) &&
+                 pst_r_u32(&r, &cpu_bytes) && pst_r_u32(&r, &dma_bytes) &&
+                 version == 1u;
+            if (ok) memory = psx_mod_memory_layout_cookie_for(cpu_bytes, dma_bytes);
+        }
+        free(head);
+        if (!ok) return 0;
+    }
+    if (!ram_bytes) return 0;
+    execution = h->reserved ^ memory ^ host ^
+                (ram_bytes == 8u * 1024u * 1024u ? BOOT_STATE_RAM_8MB_COOKIE : 0u);
+
+    if (ram_bytes != memory_get_ram_bytes()) {
+        snprintf(part, sizeof(part), "main_ram=%uMiB(want %uMiB)",
+                 (unsigned)(ram_bytes >> 20),
+                 (unsigned)(memory_get_ram_bytes() >> 20));
+        boot_state_append_reason(reason, reason_cap, part);
+    }
+    if (execution != PSX_EXECUTION_COOKIE) {
+        snprintf(part, sizeof(part), "execution_profile=%08X(want %08X)",
+                 (unsigned)execution, (unsigned)PSX_EXECUTION_COOKIE);
+        boot_state_append_reason(reason, reason_cap, part);
+    }
+    if (memory != now_memory) {
+        snprintf(part, sizeof(part), "enhancement_memory=%08X(want %08X)",
+                 (unsigned)memory, (unsigned)now_memory);
+        boot_state_append_reason(reason, reason_cap, part);
+    }
+    if (!psx_mod_snapshot_layout_cookie_matches(host)) {
+        snprintf(part, sizeof(part), "host_provider=%08X(want %08X)",
+                 (unsigned)host, (unsigned)psx_mod_snapshot_layout_cookie());
+        boot_state_append_reason(reason, reason_cap, part);
+    }
+    return 1;
+}
+
 int boot_state_check_buffer(const uint8_t* file, size_t file_len,
                             uint32_t bios_checksum, uint32_t entry_pc,
                             char* reason, size_t reason_cap) {
@@ -1397,7 +1508,9 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
                      (unsigned)(memory_get_ram_bytes() >> 20));
             boot_state_append_reason(reason, reason_cap, part);
         } else if (!boot_state_profile_override_accepts(h.reserved)) {
-            boot_state_append_reason(reason, reason_cap, "enhancement_memory_layout_or_execution_profile_or_host_provider");
+            boot_state_explain_layout(file, file_len, &h, reason, reason_cap);
+            if (reason && reason_cap && !reason[0])
+                boot_state_append_reason(reason, reason_cap, "enhancement_memory_layout_or_execution_profile_or_host_provider");
             return 0;
         } else {
             override_accepted = 1;

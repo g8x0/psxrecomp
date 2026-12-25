@@ -65,10 +65,9 @@ uint32_t psx_mod_memory_snapshot_bytes(void) {
 }
 
 uint32_t psx_mod_memory_layout_cookie(void) {
-    /* Compatibility guard, not a cryptographic identity. Include aperture
-     * revision; old enabled-mod saves must be rejected before applying RAM. */
-    if (!psx_mod_memory_snapshot_bytes()) return 0u;
-    return 0x4D4F4402u ^ (mod_memory_used * 16777619u) ^ mod_gpu_dma_memory_used;
+    /* Include aperture revision; old enabled-mod saves must be rejected before
+     * applying RAM. */
+    return psx_mod_memory_layout_cookie_for(mod_memory_used, mod_gpu_dma_memory_used);
 }
 
 void psx_mod_memory_snapshot_write(uint8_t* out) {
