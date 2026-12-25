@@ -18,6 +18,38 @@
 #include <map>
 #include <sstream>
 #include "../src/player_settings_store.inc"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
+/* Writing to this file fails while this object lives, like on a full disk. */
+struct FailingWrites {
+#ifdef _WIN32
+    HANDLE file;
+    explicit FailingWrites(const std::filesystem::path& path) {
+        file = CreateFileW(path.c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        assert(file != INVALID_HANDLE_VALUE && LockFile(file, 0, 0, 1u << 20, 0));
+    }
+    ~FailingWrites() { CloseHandle(file); }
+#else
+    rlimit before{};
+    explicit FailingWrites(const std::filesystem::path&) {
+        std::signal(SIGXFSZ, SIG_IGN);
+        assert(getrlimit(RLIMIT_FSIZE, &before) == 0);
+        rlimit none = before;
+        none.rlim_cur = 0;
+        assert(setrlimit(RLIMIT_FSIZE, &none) == 0);
+    }
+    ~FailingWrites() { (void)setrlimit(RLIMIT_FSIZE, &before); }
+#endif
+};
 
 int main() {
     const auto path = std::filesystem::temp_directory_path() /
@@ -117,5 +149,22 @@ int main() {
     assert(player_menu_setting_accepts(*player_menu_setting("video.renderer"), "vulkan"));
     player_settings_offer_devices(PSXRecompV4::kSpecialDevicesNone);
     assert(!player_menu_setting("controller.mouse_capture") && player_menu_setting("controller.anti_deadzone"));
+
+    /* A save that cannot be written keeps the settings the player had, and
+     * only a save that reached the file is reported as one. */
+    PlayerPreferences kept;
+    kept.volume = 40;
+    kept.has_volume = true;
+    assert(PSXRecompV4::save_user_settings(path, kept));
+    bool saved;
+    {
+        FailingWrites failing(path);
+        kept.volume = 70;
+        saved = PSXRecompV4::save_user_settings(path, kept);
+    }
+    kept = PSXRecompV4::load_user_settings(path);
+    std::fprintf(stderr, "failed save: reported %s, volume in the file %d\n",
+                 saved ? "saved" : "not saved", kept.has_volume ? kept.volume : -1);
+    assert(kept.has_volume && kept.volume == (saved ? 70 : 40));
     std::puts("player settings store: title values and saved choices without the launcher PASS");
 }

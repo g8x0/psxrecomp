@@ -3850,7 +3850,11 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
     if (!path.parent_path().empty())
         fs::create_directories(path.parent_path(), ec);  // best-effort
 
-    std::ofstream f(path, std::ios::trunc);
+    // Written beside the file and moved over it once complete: a full disk or
+    // a crash in the middle keeps the settings the player had.
+    fs::path temp = path;
+    temp += ".tmp";
+    std::ofstream f(temp, std::ios::trunc);
     if (!f.is_open()) return false;
 
     // Windows paths use forward slashes so separators need no TOML escaping.
@@ -4068,7 +4072,14 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
             f << "extra_late = " << s.parappa_timing_extra_late << "\n";
     }
 
-    return f.good();
+    f.close();
+    ec.clear();
+    if (f.good()) fs::rename(temp, path, ec);
+    if (!f.good() || ec) {
+        fs::remove(temp, ec);
+        return false;
+    }
+    return true;
 }
 
 bool upsert_game_toml_controller_bool(const std::filesystem::path& path,
