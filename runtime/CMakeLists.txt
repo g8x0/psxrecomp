@@ -798,6 +798,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             add_test(NAME menu_video_snapshot_test COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_menu_video_snapshot.py
                 --cxx ${CMAKE_CXX_COMPILER})
+            add_test(NAME menu_fullscreen_choice_test COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_menu_fullscreen_choice.py
+                --cxx ${CMAKE_CXX_COMPILER})
             add_test(NAME menu_launcher_callbacks_test COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_menu_launcher_callbacks.py)
             add_test(NAME host_pause_first_present_test COMMAND ${Python3_EXECUTABLE}

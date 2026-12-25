@@ -13232,6 +13232,7 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
     }
     if ((m & PSX_VIDEO_LIVE_FULLSCREEN) &&
         psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, next->fullscreen) == 0) {
+        g_fullscreen = next->fullscreen;   /* Alt+Enter goes back to it */
         apply_present_cadence();
         log_present_cadence();
     }
