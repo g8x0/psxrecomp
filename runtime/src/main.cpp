@@ -24497,6 +24497,24 @@ session_reboot:
             { mc2.empty() ? nullptr : mc2.c_str(), !PSX_BOARD_EXTERNAL && slot2_on ? 1 : 0 },
         };
         memcard_init_slots(memcard_dir_str.c_str(), slots);
+        /* To the game a card that did not open is only an empty slot. */
+        std::string missing;
+        for (int i = 0; i < 2; ++i) {
+            const char* file = nullptr;
+            if (slots[i].enabled && !memcard_is_present(i) &&
+                memcard_debug_info(i, &file, nullptr, nullptr, nullptr) == 0)
+                missing += std::string("\n") + file;
+        }
+        if (!missing.empty() && !rematch_session) {
+            const std::string text =
+                "The game starts without this memory card and cannot save to it, because "
+                "its file could not be opened or created:\n" + missing +
+                "\n\nCheck the memory card folder in the settings.";
+            if (s_start_interactive)
+                launcher_warning("Memory card not available", text);
+            else   /* a scripted start must not wait for a click */
+                std::fprintf(stderr, "Memory card not available: %s\n", text.c_str());
+        }
     }
     debug_server_set_shutdown_callback(shutdown_runtime);
     debug_server_apply_request(debug_port);
