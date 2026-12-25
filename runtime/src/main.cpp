@@ -13266,7 +13266,14 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
             if (!g_fullscreen_run) { us.fullscreen = next->fullscreen; us.has_fullscreen = true; }
             us.frame_generation = next->frame_generation != 0; us.has_frame_generation = true;
             us.vsync = next->vsync; us.has_vsync = true;
-            us.renderer = next->renderer;                      us.has_renderer = true;
+            /* next carries the running renderer when this change is about
+             * something else. The file may hold another one, picked for the
+             * next start (setting_set), so save it only when it was changed. */
+            static int asked_renderer = -1;
+            if (next->renderer != (asked_renderer < 0 ? cur.renderer : asked_renderer)) {
+                us.renderer = next->renderer; us.has_renderer = true;
+                asked_renderer = next->renderer;
+            }
             us.render_thread = next->render_thread != 0;       us.has_render_thread = true;
             us.present_thread = next->present_thread != 0;     us.has_present_thread = true;
             if ((m & PSX_VIDEO_LIVE_RESOLUTION) &&
