@@ -238,13 +238,17 @@ void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
         }
 
         FILE* f = fopen(cards[i].filepath, "rb");
+        int create = f == NULL;
         if (f) {
             int result = load_card_image(i, f);
+            /* No bytes, so no saves: a first write that was cut off. */
+            create = result != 0 && fseek(f, 0, SEEK_END) == 0 && ftell(f) == 0;
             fclose(f);
             if (result == 0) {
                 cards[i].present = 1;
             }
-        } else {
+        }
+        if (create) {
             memcard_format(cards[i].data);
             f = fopen(cards[i].filepath, "wb");
             if (f) {
@@ -254,6 +258,9 @@ void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
                 if (n == MEMCARD_SIZE && flush_ok && close_ok) {
                     cards[i].present = 1;
                     notify_extension_load(i);
+                } else {
+                    /* A partial card would be refused at every later start. */
+                    (void)remove(cards[i].filepath);
                 }
             }
         }

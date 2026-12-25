@@ -88,6 +88,17 @@ static int dirty(void) {
 int main(void) {
     const MemcardSlotConfig slots[2] = {{PATH0, 1}, {PATH1, 1}};
     MemcardSummary summary;
+
+    /* An empty file, left by a first write that was cut off, becomes a new
+     * card. A file with some bytes may hold saves and is not written over. */
+    FILE* f = fopen(PATH0, "wb");
+    CHECK(f && fclose(f) == 0);
+    f = fopen(PATH1, "wb");
+    CHECK(f && fputc('M', f) == 'M' && fclose(f) == 0);
+    memcard_init_slots(NULL, slots);
+    CHECK(memcard_is_present(0) && file_size(PATH0) == MEMCARD_SIZE);
+    CHECK(!memcard_is_present(1) && file_size(PATH1) == 1);
+
     CHECK(memcard_format_file(PATH0) == 0);
     CHECK(memcard_format_file(PATH1) == 0);
     append_tail(5);
@@ -103,7 +114,7 @@ int main(void) {
     memcard_flush(0);
     CHECK(memcard_last_flush_result(0) == 0 && !dirty());
     CHECK(file_size(PATH0) == MEMCARD_SIZE + 5);
-    FILE* f = fopen(PATH0, "rb");
+    f = fopen(PATH0, "rb");
     CHECK(f && fseek(f, MEMCARD_SIZE, SEEK_SET) == 0);
     for (int i = 0; i < 5; ++i) CHECK(fgetc(f) == 'X');
     CHECK(fclose(f) == 0);
